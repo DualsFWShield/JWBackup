@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fusionneur de sauvegardes JW Library</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 6h13M8 12h13M8 18h13" />
+            <circle cx="4" cy="6" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="4" cy="12" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="4" cy="18" r="1.5" fill="currentColor" stroke="none" />
+          </svg>
+        </div>
+        <div>
+          <h1>JW Library Merger</h1>
+          <p class="subtitle">Fusionnez deux sauvegardes <code>.jwlibrary</code> sans doublons</p>
+        </div>
+      </div>
+      <div class="privacy-badge" title="Tout le traitement SQLite et ZIP s'effectue directement dans votre navigateur.">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+        <span>100 % local · aucune donnée envoyée</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Zone d'import -->
+    <section class="card upload-section" aria-label="Sélection des sauvegardes">
+      <div class="section-head">
+        <div>
+          <h2>1. Sélectionnez vos deux sauvegardes</h2>
+          <p class="muted">Glissez-déposez vos fichiers <code>.jwlibrary</code> ou cliquez pour les parcourir. Vos fichiers originaux ne sont jamais modifiés.</p>
+        </div>
+        <button id="btnLoadExamples" type="button" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          Charger les 2 exemples
+        </button>
+      </div>
+
+      <div class="drop-grid">
+        <!-- Sauvegarde A -->
+        <div class="drop-zone" id="dropA" data-slot="A" tabindex="0" role="button" aria-label="Déposer la sauvegarde A">
+          <input type="file" id="fileA" accept=".jwlibrary,.zip" hidden />
+          <div class="drop-empty">
+            <div class="slot-pill slot-a">Sauvegarde A (principale)</div>
+            <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="12" y1="18" x2="12" y2="12"></line>
+              <line x1="9" y1="15" x2="12" y2="12"></line>
+              <line x1="15" y1="15" x2="12" y2="12"></line>
+            </svg>
+            <p class="drop-title">Déposez votre fichier <code>.jwlibrary</code></p>
+            <p class="drop-hint">ou cliquez pour sélectionner</p>
+          </div>
+          <div class="drop-loaded" hidden></div>
+        </div>
+
+        <!-- Icône de fusion -->
+        <div class="merge-divider" aria-hidden="true">
+          <button id="btnSwap" type="button" class="swap-btn" title="Inverser A et B" aria-label="Inverser les sauvegardes A et B">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Sauvegarde B -->
+        <div class="drop-zone" id="dropB" data-slot="B" tabindex="0" role="button" aria-label="Déposer la sauvegarde B">
+          <input type="file" id="fileB" accept=".jwlibrary,.zip" hidden />
+          <div class="drop-empty">
+            <div class="slot-pill slot-b">Sauvegarde B (à fusionner)</div>
+            <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="12" y1="18" x2="12" y2="12"></line>
+              <line x1="9" y1="15" x2="12" y2="12"></line>
+              <line x1="15" y1="15" x2="12" y2="12"></line>
+            </svg>
+            <p class="drop-title">Déposez votre fichier <code>.jwlibrary</code></p>
+            <p class="drop-hint">ou cliquez pour sélectionner</p>
+          </div>
+          <div class="drop-loaded" hidden></div>
+        </div>
+      </div>
+
+      <div id="statusBanner" class="status-banner" hidden role="status"></div>
+    </section>
+
+    <!-- Options de fusion -->
+    <section class="card options-section" aria-label="Options de fusion">
+      <div class="section-head">
+        <div>
+          <h2>2. Règles de déduplication et de conflits</h2>
+          <p class="muted">Les doublons exacts (GUID, emplacements, étiquettes, associations) sont toujours fusionnés automatiquement.</p>
+        </div>
+        <button id="btnAnalyze" type="button" class="btn btn-primary" disabled>
+          Analyser et prévisualiser
+        </button>
+      </div>
+
+      <div class="options-grid">
+        <div class="option-item">
+          <label for="optNoteConflict">Notes avec le même GUID modifiées des deux côtés</label>
+          <select id="optNoteConflict">
+            <option value="newest" selected>Garder la plus récente (LastModified)</option>
+            <option value="A">Toujours garder celle de A</option>
+            <option value="B">Toujours garder celle de B</option>
+          </select>
+        </div>
+
+        <div class="option-item">
+          <label for="optBookmarkConflict">Marque-pages sur le même slot (0 à 9)</label>
+          <select id="optBookmarkConflict">
+            <option value="shift" selected>Garder A et déplacer B vers le slot libre suivant</option>
+            <option value="A">Garder A (ignorer B sur ce slot)</option>
+            <option value="B">Garder B (remplacer A sur ce slot)</option>
+          </select>
+        </div>
+
+        <div class="option-item">
+          <label for="optInputFieldConflict">Champs de saisie différents au même endroit</label>
+          <select id="optInputFieldConflict">
+            <option value="preferNonEmptyA" selected>Préférer la valeur non vide (sinon A)</option>
+            <option value="A">Toujours garder la valeur de A</option>
+            <option value="B">Toujours garder la valeur de B</option>
+          </select>
+        </div>
+
+        <div class="option-item">
+          <label for="optOutputName">Nom du fichier de sortie</label>
+          <input type="text" id="optOutputName" value="UserdataBackup_Merged.jwlibrary" />
+        </div>
+      </div>
+
+      <div class="checks-grid">
+        <label class="checkbox-row">
+          <input type="checkbox" id="optSemanticNotes" checked />
+          <span>
+            <strong>Déduplication sémantique des notes</strong>
+            <small>Évite les doublons qui ont le même titre, contenu et emplacement même si leur GUID est différent.</small>
+          </span>
+        </label>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="optSemanticHighlights" checked />
+          <span>
+            <strong>Déduplication des surlignages superposés</strong>
+            <small>Si un même passage exact est déjà surligné (même avec un GUID ou une couleur différente), conserve celui de A.</small>
+          </span>
+        </label>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="optTrimTags" />
+          <span>
+            <strong>Regrouper les étiquettes similaires (espaces / majuscules)</strong>
+            <small>Considère par exemple <code>« Sujet »</code> et <code>« sujet »</code> comme une seule étiquette.</small>
+          </span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Résultat & aperçu -->
+    <section id="resultSection" class="card result-section" hidden aria-label="Aperçu de la fusion">
+      <div class="result-header">
+        <div>
+          <h2>3. Aperçu de la fusion</h2>
+          <p class="muted" id="resultSummaryText"></p>
+        </div>
+        <button id="btnDownload" type="button" class="btn btn-download">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          Télécharger .jwlibrary
+        </button>
+      </div>
+
+      <div class="kpi-grid" id="kpiGrid"></div>
+
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="summary" role="tab" aria-selected="true">Résumé par table</button>
+        <button type="button" class="tab" data-tab="conflicts" role="tab" aria-selected="false">
+          Doublons & conflits <span class="tab-count" id="conflictCountBadge">0</span>
+        </button>
+        <button type="button" class="tab" data-tab="notes" role="tab" aria-selected="false">Aperçu des notes</button>
+        <button type="button" class="tab" data-tab="tags" role="tab" aria-selected="false">Étiquettes</button>
+      </div>
+
+      <div class="tab-panel active" id="panel-summary">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Élément</th>
+                <th class="num">Sauvegarde A</th>
+                <th class="num">Sauvegarde B</th>
+                <th class="num">Ajoutés depuis B</th>
+                <th class="num">Doublons évités</th>
+                <th class="num">Total final</th>
+              </tr>
+            </thead>
+            <tbody id="summaryTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="panel-conflicts" hidden>
+        <div class="conflict-filters" id="conflictFilters"></div>
+        <div class="conflict-list" id="conflictList"></div>
+      </div>
+
+      <div class="tab-panel" id="panel-notes" hidden>
+        <div class="search-bar">
+          <input type="search" id="noteSearch" placeholder="Rechercher dans les notes fusionnées (titre ou contenu)..." />
+          <select id="noteSourceFilter">
+            <option value="all">Toutes les sources</option>
+            <option value="A">Provenant de A</option>
+            <option value="B">Ajoutées depuis B</option>
+          </select>
+        </div>
+        <div id="notesPreviewList" class="notes-preview-list"></div>
+      </div>
+
+      <div class="tab-panel" id="panel-tags" hidden>
+        <div class="tag-legend">
+          <span class="tag-chip tag-a">Uniquement dans A</span>
+          <span class="tag-chip tag-b">Ajoutée depuis B</span>
+          <span class="tag-chip tag-both">Commune (fusionnée)</span>
+        </div>
+        <div id="tagsPreviewList" class="tags-cloud"></div>
+      </div>
+    </section>
+
+    <section class="card help-card">
+      <h3>Comment restaurer le fichier dans JW Library ?</h3>
+      <ol>
+        <li>Téléchargez le fichier <code>.jwlibrary</code> généré ci-dessus.</li>
+        <li>Ouvrez <strong>JW Library</strong> sur votre téléphone ou tablette, puis allez dans <strong>Étude individuelle → Sauvegarde et restauration</strong>.</li>
+        <li>Choisissez <strong>Restaurer une sauvegarde</strong> et sélectionnez votre fichier fusionné.</li>
+        <li><em>Conseil :</em> conservez toujours une copie de vos deux sauvegardes originales avant de restaurer.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <p>Traitement 100 % local avec SQLite WebAssembly (<code>sql.js</code>) et <code>JSZip</code> · Compatible schéma JW Library v16</p>
+  </footer>
+
+  <script src="vendor/jszip.min.js"></script>
+  <script src="vendor/sql-wasm.js"></script>
+  <script src="merger.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
