@@ -51,6 +51,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -163,43 +164,65 @@ public class DFWSLauncherPlugin extends Plugin {
         call.reject("App not installed and no fallback URL");
     }
 
-    @PluginMethod
-    public void saveFile(PluginCall call) {
-        String rawName = call.getString("filename", "${DEFAULT_FILENAME}");
-        String mimeType = call.getString("mimeType", "application/octet-stream");
-        String data = call.getString("data", "");
-        String encoding = call.getString("encoding", "utf8");
+﻿    private OutputStream pendingOut = null;
+    private File pendingFile = null;
+    private String pendingName = null;
+    private String pendingMime = null;
+    private long pendingBytes = 0;
 
-        if (data == null) {
-            call.reject("Missing file data");
-            return;
-        }
-
-        String safeName = new File(rawName != null ? rawName : "${DEFAULT_FILENAME}").getName()
+    private String sanitizeName(String rawName) {
+        String name = new File(rawName != null && !rawName.trim().isEmpty() ? rawName : "${DEFAULT_FILENAME}").getName()
             .replace('/', '_')
             .replace('\\\\', '_')
             .trim();
-        if (safeName.isEmpty()) {
-            safeName = "${DEFAULT_FILENAME}";
-        }
+        return name.isEmpty() ? "${DEFAULT_FILENAME}" : name;
+    }
 
-        byte[] bytes;
+    private void cleanupPending() {
         try {
-            if ("base64".equalsIgnoreCase(encoding)) {
-                String cleanB64 = data;
-                int commaIdx = cleanB64.indexOf(',');
-                if (cleanB64.startsWith("data:") && commaIdx != -1) {
-                    cleanB64 = cleanB64.substring(commaIdx + 1);
-                }
-                bytes = Base64.decode(cleanB64, Base64.DEFAULT);
-            } else {
-                bytes = data.getBytes(StandardCharsets.UTF_8);
-            }
-        } catch (Throwable err) {
-            call.reject("Failed to encode file data", err.getMessage());
-            return;
+            if (pendingOut != null) pendingOut.close();
+        } catch (Throwable ignored) {
         }
+        pendingOut = null;
+        if (pendingFile != null && pendingFile.exists()) {
+            pendingFile.delete();
+        }
+        pendingFile = null;
+        pendingName = null;
+        pendingMime = null;
+        pendingBytes = 0;
+    }
 
+    private byte[] decodeBase64(String data) {
+        String clean = data != null ? data : "";
+        int comma = clean.indexOf(',');
+        if (clean.startsWith("data:") && comma != -1) {
+            clean = clean.substring(comma + 1);
+        }
+        clean = clean.replace("\n", "").replace("\r", "").replace(" ", "");
+        return Base64.decode(clean, Base64.DEFAULT);
+    }
+
+    private void copyToStream(File src, OutputStream out) throws IOException {
+        try (FileInputStream in = new FileInputStream(src)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+        }
+        out.flush();
+    }
+
+    private void copyToFile(File src, File dst) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(dst)) {
+            copyToStream(src, out);
+        }
+    }
+
+    // Publie un fichier temporaire : d'abord dans Téléchargements/DFWJWBackup via MediaStore
+    // (Android 10+), sinon via le partage natif FileProvider.
+    private void publishFile(File file, String safeName, String mimeType, PluginCall call) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 ContentValues values = new ContentValues();
@@ -215,8 +238,7 @@ public class DFWSLauncherPlugin extends Plugin {
                         if (out == null) {
                             throw new IOException("Unable to open MediaStore output stream");
                         }
-                        out.write(bytes);
-                        out.flush();
+                        copyToStream(file, out);
                     }
                     ContentValues done = new ContentValues();
                     done.put(MediaStore.MediaColumns.IS_PENDING, 0);
@@ -240,10 +262,7 @@ public class DFWSLauncherPlugin extends Plugin {
                 outDir.mkdirs();
             }
             File outFile = new File(outDir, safeName);
-            try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                fos.write(bytes);
-                fos.flush();
-            }
+            copyToFile(file, outFile);
             Uri shareUri = FileProvider.getUriForFile(
                 getContext(),
                 getContext().getPackageName() + ".fileprovider",
@@ -264,6 +283,110 @@ public class DFWSLauncherPlugin extends Plugin {
             call.resolve(ret);
         } catch (Throwable err) {
             call.reject("Unable to save or share file", err.getMessage());
+        }
+    }
+
+    // Début d'un export en morceaux : les gros fichiers (sauvegardes avec médias) sont
+    // envoyés par blocs via saveFileChunk puis finalisés par saveFileEnd, pour ne jamais
+    // dépasser la taille maximale d'un message du pont JS/natif.
+    @PluginMethod
+    public void saveFileBegin(PluginCall call) {
+        cleanupPending();
+        try {
+            pendingName = sanitizeName(call.getString("filename", "${DEFAULT_FILENAME}"));
+            pendingMime = call.getString("mimeType", "application/octet-stream");
+            File outDir = new File(getContext().getCacheDir(), "exports");
+            if (!outDir.exists()) {
+                outDir.mkdirs();
+            }
+            pendingFile = new File(outDir, "pending-" + System.currentTimeMillis() + ".bin");
+            pendingOut = new FileOutputStream(pendingFile);
+            pendingBytes = 0;
+            JSObject ret = new JSObject();
+            ret.put("started", true);
+            call.resolve(ret);
+        } catch (Throwable err) {
+            cleanupPending();
+            call.reject("Unable to start export", err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void saveFileChunk(PluginCall call) {
+        if (pendingOut == null) {
+            call.reject("No export in progress");
+            return;
+        }
+        try {
+            byte[] bytes = decodeBase64(call.getString("data", ""));
+            pendingOut.write(bytes);
+            pendingBytes += bytes.length;
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("bytes", pendingBytes);
+            call.resolve(ret);
+        } catch (Throwable err) {
+            call.reject("Unable to write export chunk", err.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void saveFileEnd(PluginCall call) {
+        if (pendingOut == null || pendingFile == null) {
+            call.reject("No export in progress");
+            return;
+        }
+        String name = pendingName;
+        String mime = pendingMime;
+        File file = pendingFile;
+        try {
+            pendingOut.flush();
+            pendingOut.close();
+        } catch (Throwable ignored) {
+        }
+        pendingOut = null;
+        pendingFile = null;
+        pendingName = null;
+        pendingMime = null;
+        pendingBytes = 0;
+        try {
+            publishFile(file, name, mime, call);
+        } finally {
+            if (file != null && file.exists()) {
+                file.delete();
+            }
+        }
+    }
+
+    // Export en un seul appel (petits fichiers / anciens clients).
+    @PluginMethod
+    public void saveFile(PluginCall call) {
+        String safeName = sanitizeName(call.getString("filename", "${DEFAULT_FILENAME}"));
+        String mimeType = call.getString("mimeType", "application/octet-stream");
+        String data = call.getString("data", "");
+        if (data == null) {
+            call.reject("Missing file data");
+            return;
+        }
+        File tmp = null;
+        try {
+            byte[] bytes = decodeBase64(data);
+            File outDir = new File(getContext().getCacheDir(), "exports");
+            if (!outDir.exists()) {
+                outDir.mkdirs();
+            }
+            tmp = new File(outDir, "single-" + System.currentTimeMillis() + ".bin");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            publishFile(tmp, safeName, mimeType, call);
+        } catch (Throwable err) {
+            call.reject("Failed to encode file data", err.getMessage());
+        } finally {
+            if (tmp != null && tmp.exists()) {
+                tmp.delete();
+            }
         }
     }
 

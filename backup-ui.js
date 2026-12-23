@@ -92,25 +92,84 @@
     els.status.hidden = false;
   }
 
+  function isNativeApp() {
+    const cap = window.Capacitor;
+    if (!cap) return false;
+    try {
+      if (typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) return true;
+      if (typeof cap.getPlatform === "function") {
+        const p = cap.getPlatform();
+        if (p === "android" || p === "ios") return true;
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    return false;
+  }
+
+  // Appelle une méthode d'un greffon natif Capacitor. L'app n'embarque pas le runtime JS
+  // @capacitor/core : window.Capacitor.Plugins n'existe pas dans la WebView, on passe donc
+  // par cap.nativePromise (fourni par le pont natif) qui est toujours disponible.
+  function callNativePlugin(name, method, options) {
+    const cap = window.Capacitor;
+    if (!cap) return null;
+    if (cap.Plugins && cap.Plugins[name] && typeof cap.Plugins[name][method] === "function") {
+      return cap.Plugins[name][method](options);
+    }
+    if (typeof cap.nativePromise === "function") {
+      return cap.nativePromise(name, method, options);
+    }
+    return null;
+  }
+
   // Sur l'app Android (Capacitor), enregistre le fichier via MediaStore / partage natif
-  // (le téléchargement WebView est peu fiable sur Android). Renvoie true si le fichier
-  // a été enregistré par le natif, false pour laisser le téléchargement web classique.
+  // (le téléchargement <a download> ne fonctionne pas dans une WebView Android).
+  // Renvoie { saved, mode } si le natif a enregistré le fichier, ou false pour laisser
+  // le téléchargement web classique.
   async function saveFileNative(blob, filename) {
-    const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.DFWSLauncher;
-    if (!plugin || typeof plugin.saveFile !== "function") return false;
+    if (!isNativeApp()) return false;
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ""));
       reader.onerror = () => reject(reader.error || new Error("Lecture du fichier impossible"));
       reader.readAsDataURL(blob);
     });
-    const res = await plugin.saveFile({
+    const mimeType = blob.type || "application/octet-stream";
+    const comma = dataUrl.indexOf(",");
+    const base64 = dataUrl.startsWith("data:") && comma !== -1 ? dataUrl.slice(comma + 1) : dataUrl;
+
+    // Export par morceaux : un message du pont JS/natif trop volumineux (sauvegarde avec
+    // médias) peut être tronqué ou échouer. On écrit le fichier en blocs de 512 Ko puis on
+    // le finalise (Téléchargements/DFWJWBackup sur Android 10+, partage natif sinon).
+    const begin = callNativePlugin("DFWSLauncher", "saveFileBegin", { filename, mimeType });
+    if (begin) {
+      const CHUNK = 524288; // caractères base64 (multiple de 4)
+      try {
+        await begin;
+        for (let i = 0; i < base64.length; i += CHUNK) {
+          await callNativePlugin("DFWSLauncher", "saveFileChunk", { data: base64.slice(i, i + CHUNK) });
+        }
+        const res = await callNativePlugin("DFWSLauncher", "saveFileEnd", {});
+        if (res && res.saved) {
+          return { saved: true, mode: res.mode || "downloads", filename: res.filename || filename };
+        }
+        return false;
+      } catch (err) {
+        console.warn("Export par morceaux impossible, nouvel essai en un seul appel :", err);
+      }
+    }
+
+    // Repli : ancien greffon (fichiers ≤ quelques Mo).
+    const pending = callNativePlugin("DFWSLauncher", "saveFile", {
       filename,
-      mimeType: blob.type || "application/octet-stream",
+      mimeType,
       data: dataUrl,
       encoding: "base64",
     });
-    return !!(res && res.saved);
+    if (!pending) return false;
+    const res = await pending;
+    if (res && res.saved) return { saved: true, mode: res.mode || "downloads", filename: res.filename || filename };
+    return false;
   }
   window.JWBackupSaveFile = saveFileNative;
 
@@ -118,7 +177,12 @@
     const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
     if (window.JWBackupSaveFile) {
       try {
-        if (await window.JWBackupSaveFile(blob, filename)) return;
+        const nativeResult = await window.JWBackupSaveFile(blob, filename);
+        if (nativeResult) {
+          const where = nativeResult.mode === "share" ? "partage Android" : "Téléchargements/DFWJWBackup";
+          if (typeof setStatus === "function") setStatus(`Fichier enregistré (${where}) : ${filename}`, "success");
+          return;
+        }
       } catch (err) {
         console.warn("Enregistrement natif impossible, téléchargement web :", err);
       }

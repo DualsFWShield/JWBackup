@@ -206,6 +206,40 @@
     await loadBufferIntoSlot(slot, buffer, file.name);
   }
 
+  // Dans l'app Android (Capacitor/WebView), un attribut accept=".jwlibrary,.zip" est traduit en
+  // types MIME par le système : .jwlibrary n'ayant pas de MIME connu, seuls les .zip restent
+  // sélectionnables et l'import des sauvegardes est bloqué. On n'applique donc le filtre
+  // d'extension que dans un navigateur web classique ; le contenu est validé à la lecture.
+  const WEB_FILE_ACCEPT = {
+    fileA: ".jwlibrary,.zip",
+    fileB: ".jwlibrary,.zip",
+    bmFileInput: ".jwlibrary,.zip",
+    aiJsonFile: ".json,.txt",
+  };
+
+  function isCapacitorNative() {
+    const cap = window.Capacitor;
+    if (!cap) return false;
+    try {
+      if (typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) return true;
+      if (typeof cap.getPlatform === "function") {
+        const p = cap.getPlatform();
+        if (p === "android" || p === "ios") return true;
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    return false;
+  }
+
+  function applyWebFileAcceptFilters() {
+    if (isCapacitorNative()) return;
+    Object.keys(WEB_FILE_ACCEPT).forEach((id) => {
+      const input = document.getElementById(id);
+      if (input) input.setAttribute("accept", WEB_FILE_ACCEPT[id]);
+    });
+  }
+
   function bindDropZone(dropEl, fileInput, slot) {
     dropEl.addEventListener("click", (e) => {
       if (state[slot]) return;
@@ -480,7 +514,15 @@
     });
     if (window.JWBackupSaveFile) {
       try {
-        if (await window.JWBackupSaveFile(blob, state.result.fileName)) return;
+        const nativeResult = await window.JWBackupSaveFile(blob, state.result.fileName);
+        if (nativeResult) {
+          const where =
+            nativeResult.mode === "share"
+              ? "partage Android"
+              : "Téléchargements/DFWJWBackup";
+          showStatus(`Sauvegarde fusionnée enregistrée (${where}) : ${state.result.fileName}`, "success");
+          return;
+        }
       } catch (err) {
         console.warn("Enregistrement natif impossible, téléchargement web :", err);
       }
@@ -545,6 +587,7 @@
 
   // Wire events
   setDefaultOutputName();
+  applyWebFileAcceptFilters();
   bindDropZone(els.dropA, els.fileA, "A");
   bindDropZone(els.dropB, els.fileB, "B");
 

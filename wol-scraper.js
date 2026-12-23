@@ -530,9 +530,17 @@
       try {
         const cap = global.Capacitor;
         const http = cap && cap.Plugins && cap.Plugins.CapacitorHttp;
+        // Sans le runtime JS @capacitor/core, window.Capacitor.Plugins n'existe pas : on
+        // passe alors directement par le pont natif (cap.nativePromise, toujours fourni).
+        let request = null;
         if (http && typeof http.request === "function") {
+          request = (opts) => http.request(opts);
+        } else if (cap && typeof cap.nativePromise === "function") {
+          request = (opts) => cap.nativePromise("CapacitorHttp", "request", opts);
+        }
+        if (request) {
           const resp = await withTimeout(
-            http.request({ url, method: "GET", responseType: "text", headers: { Accept: "text/html" } }),
+            request({ url, method: "GET", responseType: "text", headers: { Accept: "text/html" } }),
             timeoutMs,
             "natif"
           );

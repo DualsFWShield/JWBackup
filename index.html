@@ -63,7 +63,9 @@
       <div class="drop-grid">
         <!-- Sauvegarde A -->
         <div class="drop-zone" id="dropA" data-slot="A" tabindex="0" role="button" aria-label="Déposer la sauvegarde A">
-          <input type="file" id="fileA" accept=".jwlibrary,.zip" hidden />
+          <!-- Pas d'attribut accept ici : dans l'app Android, ".jwlibrary" est traduit en MIME inconnu
+               et le sélecteur système grise les fichiers. Le filtre web est ajouté par app.js. -->
+          <input type="file" id="fileA" hidden />
           <div class="drop-empty">
             <div class="slot-pill slot-a">Sauvegarde A (principale)</div>
             <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -93,7 +95,7 @@
 
         <!-- Sauvegarde B -->
         <div class="drop-zone" id="dropB" data-slot="B" tabindex="0" role="button" aria-label="Déposer la sauvegarde B">
-          <input type="file" id="fileB" accept=".jwlibrary,.zip" hidden />
+          <input type="file" id="fileB" hidden />
           <div class="drop-empty">
             <div class="slot-pill slot-b">Sauvegarde B (à fusionner)</div>
             <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -297,7 +299,7 @@
         </div>
 
         <div class="drop-zone bm-drop" id="bmDrop" tabindex="0" role="button" aria-label="Déposer une sauvegarde à manipuler">
-          <input type="file" id="bmFileInput" accept=".jwlibrary,.zip" hidden />
+          <input type="file" id="bmFileInput" hidden />
           <div class="drop-empty">
             <div class="slot-pill slot-a">Sauvegarde à manipuler</div>
             <p class="drop-title">Glissez-déposez un fichier <code>.jwlibrary</code> ici</p>
@@ -459,7 +461,7 @@
                 <textarea id="aiJsonInput" rows="11" class="mono-textarea" placeholder='{"format":"jw-prep-pack","month":"2026-12","items":[...]}'></textarea>
               </div>
               <div class="btn-row" style="margin-top: 8px;">
-                <input type="file" id="aiJsonFile" accept=".json,.txt" hidden />
+                <input type="file" id="aiJsonFile" hidden />
                 <button type="button" class="btn btn-secondary" id="aiBtnImportFile">Importer .json</button>
                 <button type="button" class="btn btn-primary" id="aiBtnParsePack">Analyser l'aperçu</button>
               </div>
