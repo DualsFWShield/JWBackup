@@ -1,0 +1,186 @@
+name: Build DFWJWBackup Android APK (Capacitor)
+
+on:
+  push:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Signed DFWJWBackup APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(ls -1 "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Sync web assets into www/
+        run: npm run build:web
+
+      - name: Generate Capacitor adaptive icon PNGs from SVG
+        run: |
+          mkdir -p assets
+          node --input-type=commonjs -e '
+            const fs = require("fs");
+            const sharp = require("sharp");
+            (async () => {
+              const svg = fs.readFileSync("icon.svg");
+              const mono = fs.readFileSync("icon-monochrome.svg");
+              await sharp(svg).resize(1024, 1024).png().toFile("assets/icon-only.png");
+              await sharp(svg).resize(1024, 1024).png().toFile("assets/icon-foreground.png");
+              await sharp(mono).resize(1024, 1024).png().toFile("assets/icon-monochrome.png");
+              await sharp({ create: { width: 1024, height: 1024, channels: 4, background: "#14171D" } }).png().toFile("assets/icon-background.png");
+              const centered = await sharp(svg).resize(640, 640).png().toBuffer();
+              await sharp({ create: { width: 2732, height: 2732, channels: 4, background: "#0A0A0A" } })
+                .composite([{ input: centered, gravity: "center" }])
+                .png()
+                .toFile("assets/splash.png");
+            })().catch((err) => { console.error(err); process.exit(1); });
+          '
+
+      - name: Prepare Capacitor Android project & icons
+        env:
+          RUN_NUM: ${{ github.run_number }}
+        run: |
+          rm -rf android
+          npx cap add android
+          npx @capacitor/assets generate --android || true
+          node --input-type=commonjs -e '
+            const fs = require("fs");
+            const path = require("path");
+            const sharp = require("sharp");
+            (async () => {
+              const svg = fs.readFileSync("icon.svg");
+              const mono = fs.readFileSync("icon-monochrome.svg");
+              const densities = { mdpi: 108, hdpi: 162, xhdpi: 216, xxhdpi: 324, xxxhdpi: 432 };
+              for (const [d, size] of Object.entries(densities)) {
+                const dir = path.join("android/app/src/main/res", "mipmap-" + d);
+                fs.mkdirSync(dir, { recursive: true });
+                await sharp(mono).resize(size, size).png().toFile(path.join(dir, "ic_launcher_monochrome.png"));
+                const bgOut = path.join(dir, "ic_launcher_background.png");
+                if (!fs.existsSync(bgOut)) {
+                  await sharp({ create: { width: size, height: size, channels: 4, background: "#14171D" } }).png().toFile(bgOut);
+                }
+                const fgOut = path.join(dir, "ic_launcher_foreground.png");
+                if (!fs.existsSync(fgOut)) {
+                  const inner = Math.round(size * 0.66);
+                  const fg = await sharp(svg).resize(inner, inner).png().toBuffer();
+                  await sharp({ create: { width: size, height: size, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+                    .composite([{ input: fg, gravity: "center" }])
+                    .png()
+                    .toFile(fgOut);
+                }
+              }
+              const xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n  <background android:drawable=\"@mipmap/ic_launcher_background\" />\n  <foreground android:drawable=\"@mipmap/ic_launcher_foreground\" />\n  <monochrome android:drawable=\"@mipmap/ic_launcher_monochrome\" />\n</adaptive-icon>\n";
+              const anydpi = "android/app/src/main/res/mipmap-anydpi-v26";
+              fs.mkdirSync(anydpi, { recursive: true });
+              for (const f of ["ic_launcher.xml", "ic_launcher_round.xml"]) {
+                fs.writeFileSync(path.join(anydpi, f), xml);
+              }
+            })().catch((err) => { console.error(err); process.exit(1); });
+          '
+          npx cap sync android
+          node scripts/apply-dfws-android.js
+          test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_monochrome.png
+          test -f android/app/src/main/java/be/dualsfwshield/dfwjwbackup/DFWSLauncherPlugin.java
+
+      - name: Build & Sign Release APK
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          (cd android && ./gradlew assembleRelease --no-daemon)
+          EPHEMERAL="false"
+          if [ -n "$SECRET_KEYSTORE_B64" ]; then
+            printf '%s' "$SECRET_KEYSTORE_B64" | base64 --decode > release.keystore
+            KS_PASS="$SECRET_KEYSTORE_PASSWORD"
+            KS_ALIAS="$SECRET_KEY_ALIAS"
+            KEY_PASS="$SECRET_KEY_PASSWORD"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 non configuré : signature CI éphémère utilisée."
+            EPHEMERAL="true"
+            keytool -genkeypair -v -keystore release.keystore -storetype PKCS12 \
+              -storepass dfws-ci-release -keypass dfws-ci-release -alias dfws-release \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=DFWJWBackup, OU=DFWS, O=DualsFWShield, L=Brussels, C=BE"
+            KS_PASS="dfws-ci-release"
+            KS_ALIAS="dfws-release"
+            KEY_PASS="dfws-ci-release"
+          fi
+          mkdir -p dist-android
+          RAW_APK="$(ls -1 android/app/build/outputs/apk/release/*.apk | head -n 1)"
+          ZIPALIGN="$(ls -1 "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n 1)"
+          APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$ZIPALIGN" -f -p 4 "$RAW_APK" dist-android/aligned.apk
+          APK_NAME="DFWJWBackup-v1.0.${{ github.run_number }}.apk"
+          OUT_APK="dist-android/$APK_NAME"
+          "$APKSIGNER" sign --ks release.keystore --ks-pass "pass:$KS_PASS" --ks-key-alias "$KS_ALIAS" --key-pass "pass:$KEY_PASS" --out "$OUT_APK" dist-android/aligned.apk
+          "$APKSIGNER" verify "$OUT_APK"
+          CERT_SHA256=$("$APKSIGNER" verify --print-certs "$OUT_APK" | grep -m1 "SHA-256 digest" | awk '{print $NF}')
+          APK_SHA256=$(sha256sum "$OUT_APK" | awk '{print $1}')
+          VCODE=$((100 + ${{ github.run_number }}))
+          node --input-type=commonjs -e "
+            const fs = require('fs');
+            fs.writeFileSync('dist-android/release-meta.json', JSON.stringify({
+              appId: 'dfwjwbackup',
+              packageId: 'be.dualsfwshield.dfwjwbackup',
+              versionCode: $VCODE,
+              versionName: '1.0.${{ github.run_number }}',
+              apkName: '$APK_NAME',
+              apkSha256: '$APK_SHA256',
+              certSha256: '$CERT_SHA256',
+              ephemeralSignature: $EPHEMERAL,
+              builtAt: new Date().toISOString()
+            }, null, 2));
+          "
+          rm -f dist-android/aligned.apk release.keystore
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DFWJWBackup-android-apk
+          path: dist-android/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: DFWJWBackup v1.0.${{ github.run_number }}
+          make_latest: true
+          files: |
+            dist-android/*.apk
+            dist-android/release-meta.json
+          generate_release_notes: true

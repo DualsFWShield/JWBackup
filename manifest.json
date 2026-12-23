@@ -1,0 +1,24 @@
+{
+  "name": "DFWJWBackup — JW Library Backup Merger & Meeting Prep",
+  "short_name": "DFWJWBackup",
+  "description": "Fusionnez vos sauvegardes .jwlibrary sans doublons et préparez vos réunions (surlignages, notes, champs texte) à partir des données wol.jw.org.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0a0a",
+  "theme_color": "#111318",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-monochrome.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "monochrome"
+    }
+  ]
+}

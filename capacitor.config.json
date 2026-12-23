@@ -1,0 +1,16 @@
+{
+  "appId": "be.dualsfwshield.dfwjwbackup",
+  "appName": "DFWJWBackup",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

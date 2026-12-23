@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fusionneur de sauvegardes JW Library</title>
+  <title>DFWJWBackup — Fusionneur de sauvegardes JW Library</title>
+  <meta name="theme-color" content="#111318" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -31,9 +35,14 @@
         <span>100 % local · aucune donnée envoyée</span>
       </div>
     </div>
+    <nav class="container top-nav" aria-label="Navigation principale">
+      <button type="button" class="nav-tab active" data-view="merger">Fusionner 2 sauvegardes</button>
+      <button type="button" class="nav-tab" data-view="manipulation">Backup Manipulation</button>
+    </nav>
   </header>
 
   <main class="container">
+    <div id="view-merger" class="view-pane">
     <!-- Zone d'import -->
     <section class="card upload-section" aria-label="Sélection des sauvegardes">
       <div class="section-head">
@@ -259,15 +268,270 @@
         <li><em>Conseil :</em> conservez toujours une copie de vos deux sauvegardes originales avant de restaurer.</li>
       </ol>
     </section>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- ONGLET BACKUP MANIPULATION                                   -->
+    <!-- ============================================================ -->
+    <div id="view-manipulation" class="view-pane" hidden>
+      <!-- Chargement de la sauvegarde active -->
+      <section class="card">
+        <div class="section-head">
+          <div>
+            <h2>Backup Manipulation</h2>
+            <p class="muted">Décomposez une sauvegarde <code>.jwlibrary</code>, modifiez son contenu, convertissez-la (ZIP, XLSX, CSV, JSON, TXT) ou préparez un mois complet de réunions par IA.</p>
+          </div>
+          <div class="btn-row">
+            <button id="bmBtnUseMerged" type="button" class="btn btn-secondary" hidden>Utiliser la fusion</button>
+            <button id="bmBtnUseA" type="button" class="btn btn-secondary" hidden>Utiliser A</button>
+            <button id="bmBtnLoadExample" type="button" class="btn btn-secondary">Charger l'exemple (Pixel)</button>
+            <button id="bmBtnDownloadJw" type="button" class="btn btn-download" disabled>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              Exporter .jwlibrary
+            </button>
+          </div>
+        </div>
+
+        <div class="drop-zone bm-drop" id="bmDrop" tabindex="0" role="button" aria-label="Déposer une sauvegarde à manipuler">
+          <input type="file" id="bmFileInput" accept=".jwlibrary,.zip" hidden />
+          <div class="drop-empty">
+            <div class="slot-pill slot-a">Sauvegarde à manipuler</div>
+            <p class="drop-title">Glissez-déposez un fichier <code>.jwlibrary</code> ici</p>
+            <p class="drop-hint">ou cliquez pour sélectionner (vous pouvez aussi charger un exemple ci-dessus)</p>
+          </div>
+          <div class="drop-loaded" hidden></div>
+        </div>
+
+        <div id="bmStatus" class="status-banner" hidden role="status"></div>
+      </section>
+
+      <!-- Workspace affiché une fois une sauvegarde chargée -->
+      <section id="bmWorkspace" class="card" hidden>
+        <div class="tabs bm-tabs" role="tablist">
+          <button type="button" class="bm-tab active" data-bmtab="convert" role="tab" aria-selected="true">Décomposer &amp; Convertir</button>
+          <button type="button" class="bm-tab" data-bmtab="editor" role="tab" aria-selected="false">Éditeur</button>
+          <button type="button" class="bm-tab" data-bmtab="ai" role="tab" aria-selected="false">Préparation réunions (IA / Mois)</button>
+          <button type="button" class="bm-tab" data-bmtab="files" role="tab" aria-selected="false">Manifeste &amp; Archive</button>
+        </div>
+
+        <!-- 1. Décomposer & Convertir -->
+        <div class="bm-panel active" id="bmpanel-convert">
+          <div class="kpi-grid" id="bmKpiGrid"></div>
+          <h3 class="sub-title">Exporter / Convertir cette sauvegarde</h3>
+          <p class="muted" style="margin-bottom: 14px;">Tous les exports sont générés localement dans votre navigateur.</p>
+          <div class="export-grid">
+            <button type="button" class="export-card" id="bmExpDecomposedZip">
+              <span class="export-ext">ZIP</span>
+              <strong>Archive décomposée complète</strong>
+              <small>Brut (<code>userData.db</code>, <code>manifest.json</code>, médias) + <code>export.json</code> + <code>resume.txt</code> + dossier <code>csv/</code></small>
+            </button>
+            <button type="button" class="export-card" id="bmExpXlsx">
+              <span class="export-ext ext-xlsx">XLSX</span>
+              <strong>Classeur Excel multi-feuilles</strong>
+              <small>Feuilles : Résumé, Notes, Surlignages, ChampsTexte, MarquePages, Étiquettes, Emplacements</small>
+            </button>
+            <button type="button" class="export-card" id="bmExpJson">
+              <span class="export-ext ext-json">JSON</span>
+              <strong>Export JSON structuré</strong>
+              <small>Idéal pour modification avancée, script ou analyse par une IA</small>
+            </button>
+            <button type="button" class="export-card" id="bmExpCsvZip">
+              <span class="export-ext ext-csv">CSV</span>
+              <strong>Toutes les tables CSV (ZIP)</strong>
+              <small>Fichiers UTF-8 BOM compatibles Excel / LibreOffice</small>
+            </button>
+            <button type="button" class="export-card" id="bmExpTxt">
+              <span class="export-ext ext-txt">TXT</span>
+              <strong>Résumé texte lisible</strong>
+              <small>Notes, champs texte, marque-pages et étiquettes au format texte</small>
+            </button>
+            <button type="button" class="export-card" id="bmExpJw">
+              <span class="export-ext ext-jw">JW</span>
+              <strong>Sauvegarde .jwlibrary</strong>
+              <small>Base SQLite vérifiée avec SHA-256 et <code>manifest.json</code> recalculés</small>
+            </button>
+          </div>
+          <div class="single-csv-row">
+            <label for="bmSingleCsvSelect">Export CSV d'une seule table :</label>
+            <select id="bmSingleCsvSelect">
+              <option value="Note">Notes</option>
+              <option value="Highlight">Surlignages</option>
+              <option value="InputField">Champs texte (InputField)</option>
+              <option value="Bookmark">Marque-pages</option>
+              <option value="Tag">Étiquettes</option>
+              <option value="Location">Emplacements</option>
+            </select>
+            <button type="button" class="btn btn-secondary" id="bmBtnExportSingleCsv">Télécharger CSV</button>
+          </div>
+        </div>
+
+        <!-- 2. Éditeur -->
+        <div class="bm-panel" id="bmpanel-editor" hidden>
+          <div class="editor-toolbar">
+            <div class="editor-pills" id="bmEditorEntities">
+              <button type="button" class="filter-pill active" data-entity="Note">Notes</button>
+              <button type="button" class="filter-pill" data-entity="InputField">Champs texte</button>
+              <button type="button" class="filter-pill" data-entity="Highlight">Surlignages</button>
+              <button type="button" class="filter-pill" data-entity="Bookmark">Marque-pages</button>
+              <button type="button" class="filter-pill" data-entity="Tag">Étiquettes</button>
+            </div>
+            <div class="btn-row">
+              <input type="search" id="bmEditorSearch" placeholder="Filtrer..." class="editor-search" />
+              <button type="button" class="btn btn-primary" id="bmBtnAddItem">+ Ajouter</button>
+            </div>
+          </div>
+
+          <div id="bmEditorFormWrap" class="editor-form-wrap" hidden></div>
+          <div id="bmEditorList" class="editor-list"></div>
+        </div>
+
+        <!-- 3. Préparation réunions (IA / Mois) -->
+        <div class="bm-panel" id="bmpanel-ai" hidden>
+          <div class="ai-notice">
+            <strong>Mode d'emploi rapide (1 mois d'un coup) :</strong>
+            choisissez le mois, copiez le prompt généré dans votre IA préférée (ChatGPT, Claude, Gemini…), puis collez la réponse JSON ci-dessous pour ajouter d'un seul coup les surlignages, champs texte et notes dans votre sauvegarde.
+            <small>Note : l'app ne lit pas les fichiers <code>.jwpub</code> externes et n'appelle pas d'API IA distante — vous gardez un contrôle total sur vos données avant intégration.</small>
+          </div>
+
+          <div class="ai-grid">
+            <div class="ai-box">
+              <h3>A. Paramètres du mois &amp; Prompt IA</h3>
+              <div class="options-grid" style="margin-top: 10px;">
+                <div class="option-item">
+                  <label for="aiMonth">Mois à préparer</label>
+                  <input type="month" id="aiMonth" value="2026-12" />
+                </div>
+                <div class="option-item">
+                  <label for="aiLang">Langue (MepsLanguage)</label>
+                  <select id="aiLang">
+                    <option value="3" selected>Français (3)</option>
+                    <option value="0">Anglais (0)</option>
+                    <option value="1">Espagnol (1)</option>
+                    <option value="2">Allemand (2)</option>
+                    <option value="4">Italien (4)</option>
+                    <option value="5">Portugais (5)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="ai-checks">
+                <label><input type="checkbox" id="aiIncMwb" checked /> Réunion Vie et ministère (<code>mwb</code>)</label>
+                <label><input type="checkbox" id="aiIncW" checked /> Tour de Garde (<code>w</code>)</label>
+                <label><input type="checkbox" id="aiIncLff" checked /> Étude biblique de l’assemblée (<code>wcg</code>, <code>lff</code>…)</label>
+              </div>
+
+              <div id="aiWeeksList" class="weeks-chips"></div>
+
+              <!-- Scraping wol.jw.org -->
+              <div class="wol-box">
+                <div class="wol-head">
+                  <strong>1. Récupérer les vrais articles sur <code>wol.jw.org</code></strong>
+                  <button type="button" class="btn btn-primary btn-sm" id="aiBtnFetchWol">
+                    Scraper le mois
+                  </button>
+                </div>
+                <div class="wol-url-row">
+                  <input type="url" id="aiWolUrl" placeholder="Ajouter une URL wol.jw.org (ex. leçon lff, Tour de Garde…)" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="aiBtnAddWolUrl">Ajouter</button>
+                </div>
+                <div id="aiWolStatus" class="wol-status">Aucun article récupéré pour l'instant (lancez « Scraper le mois »).</div>
+                <div id="aiWolArticlesList" class="wol-list"></div>
+              </div>
+
+              <div class="option-item" style="margin-top: 10px;">
+                <label for="aiPromptOutput">2. Prompt précis prêt à copier pour votre IA</label>
+                <textarea id="aiPromptOutput" rows="9" readonly class="mono-textarea"></textarea>
+              </div>
+              <div class="btn-row" style="margin-top: 8px;">
+                <button type="button" class="btn btn-primary" id="aiBtnCopyPrompt">Copier le prompt IA</button>
+                <button type="button" class="btn btn-secondary" id="aiBtnLoadSample">Charger un exemple</button>
+              </div>
+            </div>
+
+            <div class="ai-box">
+              <h3>B. Importer la préparation JSON (<code>jw-prep-pack</code>)</h3>
+              <div class="option-item" style="margin-top: 10px;">
+                <label for="aiJsonInput">Collez le JSON généré par l'IA (ou importez un fichier <code>.json</code>)</label>
+                <textarea id="aiJsonInput" rows="11" class="mono-textarea" placeholder='{"format":"jw-prep-pack","month":"2026-12","items":[...]}'></textarea>
+              </div>
+              <div class="btn-row" style="margin-top: 8px;">
+                <input type="file" id="aiJsonFile" accept=".json,.txt" hidden />
+                <button type="button" class="btn btn-secondary" id="aiBtnImportFile">Importer .json</button>
+                <button type="button" class="btn btn-primary" id="aiBtnParsePack">Analyser l'aperçu</button>
+              </div>
+              <label class="checkbox-row" style="margin-top: 10px;">
+                <input type="checkbox" id="aiOverwriteInputs" />
+                <span>
+                  <strong>Écraser les champs texte déjà remplis</strong>
+                  <small>Par défaut, seuls les champs vides ou absents sont complétés.</small>
+                </span>
+              </label>
+              <label class="checkbox-row" style="margin-top: 8px;">
+                <input type="checkbox" id="aiAddDefaultTags" checked />
+                <span>
+                  <strong>Ajouter automatiquement les étiquettes par défaut</strong>
+                  <small>Ex. <code>Prép IA</code> et le mois (<code>2026-12</code>) sur les notes ajoutées.</small>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div id="aiPreviewWrap" class="ai-preview-wrap" hidden>
+            <div class="result-header" style="margin-bottom: 12px;">
+              <div>
+                <h3>Aperçu avant intégration</h3>
+                <p class="muted" id="aiPreviewSummary"></p>
+              </div>
+              <button type="button" class="btn btn-download" id="aiBtnApplyPack">
+                Intégrer dans la sauvegarde
+              </button>
+            </div>
+            <div id="aiPreviewList" class="ai-preview-list"></div>
+          </div>
+        </div>
+
+        <!-- 4. Manifeste & Archive -->
+        <div class="bm-panel" id="bmpanel-files" hidden>
+          <div class="ai-grid">
+            <div class="ai-box">
+              <h3>Fichiers contenus dans l'archive</h3>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Fichier</th>
+                      <th class="num">Taille</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bmArchiveTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="ai-box">
+              <h3><code>manifest.json</code></h3>
+              <pre id="bmManifestPre" class="json-pre"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <footer class="footer container">
-    <p>Traitement 100 % local avec SQLite WebAssembly (<code>sql.js</code>) et <code>JSZip</code> · Compatible schéma JW Library v16</p>
+    <p>Traitement 100 % local avec SQLite WebAssembly (<code>sql.js</code>), <code>JSZip</code> et <code>SheetJS</code> · Compatible schéma JW Library v16</p>
   </footer>
 
   <script src="vendor/jszip.min.js"></script>
+  <script src="vendor/xlsx.full.min.js"></script>
   <script src="vendor/sql-wasm.js"></script>
   <script src="merger.js"></script>
+  <script src="backup-tools.js"></script>
+  <script src="wol-scraper.js"></script>
   <script src="app.js"></script>
+  <script src="backup-ui.js"></script>
 </body>
 </html>

@@ -1,0 +1,52 @@
+name: WOL Data
+
+on:
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "Mois à pré-générer (YYYY-MM)"
+        required: true
+        default: "2027-01"
+      lang:
+        description: "Langue (fr, en, es, de, it, pt)"
+        required: true
+        default: "fr"
+  schedule:
+    # Le 25 de chaque mois : prépare les données du mois suivant (prochain mois calendaire).
+    - cron: "0 6 25 * *"
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Scraper WOL vers data/wol
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MONTH="${{ inputs.month }}"
+            LANG="${{ inputs.lang }}"
+          else
+            MONTH="$(date -u -d "+1 month" +%Y-%m)"
+            LANG="fr"
+          fi
+          python scripts/build_wol_data.py --month "$MONTH" --lang "$LANG"
+
+      - name: Committer les données
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/wol
+          if git diff --cached --quiet; then
+            echo "Aucune modification."
+          else
+            git commit -m "chore(wol): données pré-générées"
+            git push
+          fi

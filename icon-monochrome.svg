@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <mask id="dfws-mono-cut-dfwjwbackup">
+      <rect width="1024" height="1024" fill="black" />
+      <g fill="white">
+        <path d="M 286,372 C 366,346 452,358 512,404 V 716 C 452,676 366,664 286,690 Z" />
+        <path d="M 738,372 C 658,346 572,358 512,404 V 716 C 572,676 658,664 738,690 Z" />
+      </g>
+      <g fill="black" stroke="black" stroke-width="28" stroke-linejoin="round" stroke-linecap="round">
+        <circle cx="512" cy="520" r="122" />
+      </g>
+    </mask>
+    <mask id="jw-mono-badge">
+      <rect width="1024" height="1024" fill="black" />
+      <circle cx="512" cy="520" r="122" fill="white" />
+      <g fill="none" stroke="black" stroke-width="30" stroke-linecap="round">
+        <path d="M 457.5,500.2 A 58,58 0 0 1 566.5,500.2" />
+        <path d="M 566.5,539.8 A 58,58 0 0 1 457.5,539.8" />
+      </g>
+      <g fill="black">
+        <path d="M 540,503.5 L 588.8,485.7 L 578,532 Z" />
+        <path d="M 484,536.5 L 435.2,554.3 L 445.9,507.8 Z" />
+      </g>
+    </mask>
+  </defs>
+  <g fill="#FFFFFF" mask="url(#dfws-mono-cut-dfwjwbackup)">
+    <rect width="1024" height="1024" />
+  </g>
+  <g fill="#FFFFFF" mask="url(#jw-mono-badge)">
+    <rect width="1024" height="1024" />
+  </g>
+</svg>

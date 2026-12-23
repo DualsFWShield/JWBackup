@@ -473,11 +473,18 @@
       .join("");
   }
 
-  function downloadMerged() {
+  async function downloadMerged() {
     if (!state.result) return;
     const blob = new Blob([state.result.zipBytes], {
       type: "application/zip",
     });
+    if (window.JWBackupSaveFile) {
+      try {
+        if (await window.JWBackupSaveFile(blob, state.result.fileName)) return;
+      } catch (err) {
+        console.warn("Enregistrement natif impossible, téléchargement web :", err);
+      }
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -581,4 +588,10 @@
   els.noteSourceFilter.addEventListener("change", renderNotesPreview);
 
   updateControls();
+
+  window.JWMergerBridge = {
+    getSql,
+    getBackupA: () => state.A,
+    getMergedResult: () => state.result,
+  };
 })();
