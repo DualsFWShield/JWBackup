@@ -164,7 +164,7 @@ public class DFWSLauncherPlugin extends Plugin {
         call.reject("App not installed and no fallback URL");
     }
 
-﻿    private OutputStream pendingOut = null;
+    private OutputStream pendingOut = null;
     private File pendingFile = null;
     private String pendingName = null;
     private String pendingMime = null;
@@ -199,7 +199,7 @@ public class DFWSLauncherPlugin extends Plugin {
         if (clean.startsWith("data:") && comma != -1) {
             clean = clean.substring(comma + 1);
         }
-        clean = clean.replace("\n", "").replace("\r", "").replace(" ", "");
+        clean = clean.replace("\\n", "").replace("\\r", "").replace(" ", "");
         return Base64.decode(clean, Base64.DEFAULT);
     }
 
