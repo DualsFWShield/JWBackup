@@ -58,6 +58,8 @@
       /<span[^>]*class="[^"]*\bparNum\b[^"]*"[^>]*>[\s\S]*?<\/span>/gi,
       " "
     );
+    // Les balises de mise en forme inline ne créent pas d'espace (évite « qu’ eux », « d’ exprimer »)
+    txt = txt.replace(/<\/?(?:em|i|strong|b|u|wbr)\b[^>]*>/gi, "");
     txt = txt.replace(/<[^>]+>/g, " ");
     txt = decodeEntities(txt);
     return normalizeText(txt);
@@ -242,17 +244,24 @@
 
       const isHeading =
         tag === "h1" || tag === "h2" || tag === "h3" || /\bboxTtl\b/i.test(cls);
+      const hasQuestionClass = /\b(?:qu|sw)\b/i.test(cls);
+      const wordCount = countWords(txt);
+      const startsNumbered = /^\d+(?:\s*[-–]\s*\d+)?\.\s/.test(txt);
+      const endsQuestion = /\?\s*(?:[A-Z]|\([^)]+\)\.?)*$/.test(txt);
       const isQuestion =
-        /\b(?:qu|sw)\b/i.test(cls) ||
-        /\?\s*$/.test(txt) ||
-        /^\d+(?:\s*[-–]\s*\d+)?\.\s/.test(txt);
+        hasQuestionClass ||
+        (startsNumbered && (endsQuestion || wordCount <= 40)) ||
+        (!isHeading &&
+          wordCount <= 30 &&
+          endsQuestion &&
+          !/[.!]\s+[A-ZÀ-Ÿ]/.test(txt.slice(0, -1)));
 
       if (!seenPids.has(pid)) {
         seenPids.add(pid);
         paragraphs.push({
           pid,
           text: txt,
-          wordCount: countWords(txt),
+          wordCount,
           isHeading,
           isQuestion,
         });
@@ -260,6 +269,14 @@
       }
       lastQuestionOrPara = txt;
       lastPid = pid;
+    }
+
+    // Marque explicitement comme questions tous les paragraphes associés à un champ texte
+    const linkedQuestionPids = new Set(
+      textFields.map((f) => f.questionPid).filter((pid) => pid != null)
+    );
+    for (const p of paragraphs) {
+      if (linkedQuestionPids.has(p.pid)) p.isQuestion = true;
     }
 
     // Champs texte orphelins (textarea tt* hors div.gen-field)

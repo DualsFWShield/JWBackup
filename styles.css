@@ -1472,3 +1472,220 @@ main.container {
   font-size: 0.74rem;
   display: block;
 }
+
+/* Optimized Prep Controls & Detailed Preview */
+.prep-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.compact-check {
+  padding: 8px 10px;
+  background: var(--surface);
+}
+
+.prompt-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.token-badge {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.token-badge.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.week-chip.selectable {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.week-chip.selectable:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.week-chip.selectable.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.wol-badge-ref,
+.wol-badge-done {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.wol-badge-ref {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.wol-badge-done {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.ai-preview-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.clean-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.warn-chip {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.err-chip {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.ai-item-expand {
+  margin-top: 8px;
+  font-size: 0.83rem;
+}
+
+.ai-item-expand summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-weight: 600;
+  user-select: none;
+}
+
+.ai-item-expand summary:hover {
+  color: var(--primary);
+}
+
+.preview-subhead {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin: 10px 0 6px;
+}
+
+.hl-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hl-preview-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 0.81rem;
+  line-height: 1.4;
+}
+
+.hl-preview-row .color-dot {
+  margin-top: 4px;
+}
+
+.hl-pid {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding-top: 1px;
+}
+
+.hl-row-warn {
+  color: var(--warn);
+}
+
+.hl-snippet {
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--text);
+}
+
+.hl-bg1 { background: rgba(247, 224, 98, 0.36); }
+.hl-bg2 { background: rgba(125, 211, 158, 0.34); }
+.hl-bg3 { background: rgba(126, 184, 240, 0.34); }
+.hl-bg4 { background: rgba(242, 158, 192, 0.34); }
+.hl-bg5 { background: rgba(246, 178, 107, 0.36); }
+.hl-bg6 { background: rgba(195, 158, 240, 0.34); }
+
+@media (prefers-color-scheme: dark) {
+  .hl-bg1 { background: rgba(247, 224, 98, 0.22); }
+  .hl-bg2 { background: rgba(125, 211, 158, 0.22); }
+  .hl-bg3 { background: rgba(126, 184, 240, 0.24); }
+  .hl-bg4 { background: rgba(242, 158, 192, 0.22); }
+  .hl-bg5 { background: rgba(246, 178, 107, 0.22); }
+  .hl-bg6 { background: rgba(195, 158, 240, 0.24); }
+}
+
+.field-preview-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 0.81rem;
+  align-items: start;
+}
+
+.field-preview-row:last-child {
+  border-bottom: none;
+}
+
+.field-q {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.field-v {
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.missing-fields-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}

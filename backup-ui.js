@@ -10,6 +10,8 @@
     entity: "Note",
     modified: false,
     prepPack: null,
+    prepPreview: null,
+    selectedWeek: "all",
     wolArticles: [],
   };
 
@@ -35,18 +37,24 @@
     editorList: document.getElementById("bmEditorList"),
     archiveTableBody: document.getElementById("bmArchiveTableBody"),
     manifestPre: document.getElementById("bmManifestPre"),
-    // AI monthly prep
+    // Prep controls
     aiMonth: document.getElementById("aiMonth"),
     aiLang: document.getElementById("aiLang"),
     aiIncMwb: document.getElementById("aiIncMwb"),
     aiIncW: document.getElementById("aiIncW"),
     aiIncLff: document.getElementById("aiIncLff"),
+    aiHighlightStyle: document.getElementById("aiHighlightStyle"),
+    aiMonoColorWrap: document.getElementById("aiMonoColorWrap"),
+    aiMonoColor: document.getElementById("aiMonoColor"),
+    aiAnswerStyle: document.getElementById("aiAnswerStyle"),
+    aiIncludeNotes: document.getElementById("aiIncludeNotes"),
     aiWeeksList: document.getElementById("aiWeeksList"),
     aiBtnFetchWol: document.getElementById("aiBtnFetchWol"),
     aiWolUrl: document.getElementById("aiWolUrl"),
     aiBtnAddWolUrl: document.getElementById("aiBtnAddWolUrl"),
     aiWolStatus: document.getElementById("aiWolStatus"),
     aiWolArticlesList: document.getElementById("aiWolArticlesList"),
+    aiTokenEstimate: document.getElementById("aiTokenEstimate"),
     aiPromptOutput: document.getElementById("aiPromptOutput"),
     aiBtnCopyPrompt: document.getElementById("aiBtnCopyPrompt"),
     aiBtnLoadSample: document.getElementById("aiBtnLoadSample"),
@@ -54,10 +62,13 @@
     aiJsonFile: document.getElementById("aiJsonFile"),
     aiBtnImportFile: document.getElementById("aiBtnImportFile"),
     aiBtnParsePack: document.getElementById("aiBtnParsePack"),
+    aiBtnAppendPack: document.getElementById("aiBtnAppendPack"),
     aiOverwriteInputs: document.getElementById("aiOverwriteInputs"),
-    aiAddDefaultTags: document.getElementById("aiAddDefaultTags"),
+    aiAutoImageNotes: document.getElementById("aiAutoImageNotes"),
+    aiCustomTags: document.getElementById("aiCustomTags"),
     aiPreviewWrap: document.getElementById("aiPreviewWrap"),
     aiPreviewSummary: document.getElementById("aiPreviewSummary"),
+    aiPreviewBadges: document.getElementById("aiPreviewBadges"),
     aiPreviewList: document.getElementById("aiPreviewList"),
     aiBtnApplyPack: document.getElementById("aiBtnApplyPack"),
   };
@@ -787,26 +798,87 @@
   }
 
   // ============================================================
-  // AI Monthly Prep
+  // Meeting Prep (optimized prompts, preview & clean integration)
   // ============================================================
+  const PREF_STORAGE_KEY = "jwPrepPrefs";
+
+  function loadPrepPrefs() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem(PREF_STORAGE_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (p.highlightStyle && els.aiHighlightStyle) els.aiHighlightStyle.value = p.highlightStyle;
+      if (p.monoColor && els.aiMonoColor) els.aiMonoColor.value = String(p.monoColor);
+      if (p.answerStyle && els.aiAnswerStyle) els.aiAnswerStyle.value = p.answerStyle;
+      if (typeof p.includeNotes === "boolean" && els.aiIncludeNotes) els.aiIncludeNotes.checked = p.includeNotes;
+      if (typeof p.autoImageNotes === "boolean" && els.aiAutoImageNotes) els.aiAutoImageNotes.checked = p.autoImageNotes;
+      if (typeof p.customTags === "string" && els.aiCustomTags) els.aiCustomTags.value = p.customTags;
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function savePrepPrefs() {
+    try {
+      if (!window.localStorage) return;
+      window.localStorage.setItem(
+        PREF_STORAGE_KEY,
+        JSON.stringify({
+          highlightStyle: els.aiHighlightStyle ? els.aiHighlightStyle.value : "natural",
+          monoColor: els.aiMonoColor ? Number(els.aiMonoColor.value) : 1,
+          answerStyle: els.aiAnswerStyle ? els.aiAnswerStyle.value : "natural",
+          includeNotes: els.aiIncludeNotes ? els.aiIncludeNotes.checked : true,
+          autoImageNotes: els.aiAutoImageNotes ? els.aiAutoImageNotes.checked : true,
+          customTags: els.aiCustomTags ? els.aiCustomTags.value : "",
+        })
+      );
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function parseCustomTags() {
+    const raw = els.aiCustomTags ? els.aiCustomTags.value : "";
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  function getMonoColorOverride() {
+    if (!els.aiHighlightStyle || els.aiHighlightStyle.value !== "mono") return null;
+    return Number((els.aiMonoColor && els.aiMonoColor.value) || 1);
+  }
+
   function wolArticleKey(art) {
     const loc = (art && art.location) || {};
     return `${loc.keySymbol || ""}:${loc.documentId != null ? loc.documentId : art && art.url ? art.url : ""}`;
+  }
+
+  function getPreparedDocIds() {
+    const set = new Set();
+    if (!bm.prepPack || !Array.isArray(bm.prepPack.items)) return set;
+    for (const it of bm.prepPack.items) {
+      if (it.enabled !== false && it.location && it.location.documentId != null) {
+        set.add(Number(it.location.documentId));
+      }
+    }
+    return set;
   }
 
   function mergeWolArticles(list) {
     let added = 0;
     for (const art of list || []) {
       if (!art || !art.location) continue;
+      const isRef = T.isReferenceOnlyArticle ? T.isReferenceOnlyArticle(art) : false;
       const key = wolArticleKey(art);
       const existing = bm.wolArticles.find((a) => wolArticleKey(a) === key);
       if (existing) {
-        // Refresh the scraped data in place (keeps the user's enabled/disabled choice)
         const wasEnabled = existing.enabled !== false;
-        Object.assign(existing, art, { enabled: wasEnabled });
+        Object.assign(existing, art, { enabled: wasEnabled, isReferenceOnly: isRef });
         continue;
       }
-      bm.wolArticles.push(Object.assign({}, art, { enabled: true }));
+      bm.wolArticles.push(Object.assign({}, art, { enabled: !isRef, isReferenceOnly: isRef }));
       added++;
     }
     return added;
@@ -821,7 +893,11 @@
       return;
     }
     const enabledCount = bm.wolArticles.filter((a) => a.enabled !== false).length;
-    els.aiWolStatus.textContent = `${bm.wolArticles.length} article(s) récupéré(s) · ${enabledCount} sélectionné(s).`;
+    const refCount = bm.wolArticles.filter((a) => a.isReferenceOnly).length;
+    const preparedDocs = getPreparedDocIds();
+    els.aiWolStatus.textContent = `${bm.wolArticles.length} article(s) récupéré(s) · ${enabledCount} sélectionné(s)${
+      refCount ? ` · ${refCount} page(s) de référence décochée(s)` : ""
+    }.`;
 
     els.aiWolArticlesList.innerHTML = bm.wolArticles
       .map((art, idx) => {
@@ -835,12 +911,15 @@
           stats.images != null
             ? stats.images
             : (art.images || []).filter((im) => im && im.alt && String(im.alt).trim()).length;
+        const isDone = loc.documentId != null && preparedDocs.has(Number(loc.documentId));
         return `
         <div class="wol-item">
           <label>
             <input type="checkbox" data-wol-idx="${idx}" ${art.enabled !== false ? "checked" : ""} />
             <span>
-              <strong>${esc(loc.title || art.url || "Article")}</strong>
+              <strong>${esc(loc.title || art.url || "Article")}${
+                art.isReferenceOnly ? ' <span class="wol-badge-ref">Référence</span>' : ""
+              }${isDone ? ' <span class="wol-badge-done">✓ Préparé</span>' : ""}</strong>
               <span class="wol-item-meta">${esc(art.category || "")}${art.week ? " · " + esc(art.week) : ""} · <code>${esc(loc.keySymbol || "?")}</code> doc ${esc(loc.documentId ?? "—")} · ${fmtNum(nParas)} paragraphes · ${fmtNum(nFields)} champs${nImages ? ` · ${fmtNum(nImages)} image(s)` : ""}</span>
             </span>
           </label>
@@ -865,29 +944,88 @@
 
   function updatePromptUI() {
     const month = els.aiMonth.value || "2026-12";
-    const weeks = T.getWeeksOfMonth(month);
-    els.aiWeeksList.innerHTML = weeks
-      .map((w) => `<span class="week-chip">${esc(w.label)}</span>`)
-      .join("");
+    const highlightStyle = els.aiHighlightStyle ? els.aiHighlightStyle.value : "natural";
+    if (els.aiMonoColorWrap) {
+      els.aiMonoColorWrap.hidden = highlightStyle !== "mono";
+    }
     const params = {
       month,
       mepsLanguage: Number(els.aiLang.value),
       includeMwb: els.aiIncMwb.checked,
       includeW: els.aiIncW.checked,
       includeLff: els.aiIncLff.checked,
+      highlightStyle,
+      monoColor: els.aiMonoColor ? Number(els.aiMonoColor.value) : 1,
+      answerStyle: els.aiAnswerStyle ? els.aiAnswerStyle.value : "natural",
+      includeNotes: els.aiIncludeNotes ? els.aiIncludeNotes.checked : true,
     };
     const typeAllowed = (art) => {
       const ks = String((art.location && art.location.keySymbol) || "");
       if (ks === "mwb") return els.aiIncMwb.checked;
       if (ks === "w") return els.aiIncW.checked;
-      // lff, wcg, ... = étude biblique de l'assemblée
       return els.aiIncLff.checked;
     };
-    const enabledArticles = bm.wolArticles.filter((a) => a.enabled !== false && typeAllowed(a));
-    els.aiPromptOutput.value =
+
+    const wolByType = bm.wolArticles.filter((a) => a.enabled !== false && typeAllowed(a));
+    const uniqueWeeks = [];
+    for (const a of wolByType) {
+      if (a.week && !uniqueWeeks.includes(a.week)) uniqueWeeks.push(a.week);
+    }
+
+    if (bm.selectedWeek !== "all" && !uniqueWeeks.includes(bm.selectedWeek)) {
+      bm.selectedWeek = "all";
+    }
+
+    if (uniqueWeeks.length > 0) {
+      els.aiWeeksList.innerHTML =
+        `<button type="button" class="week-chip selectable ${bm.selectedWeek === "all" ? "active" : ""}" data-week-scope="all">Mois complet (${wolByType.length})</button>` +
+        uniqueWeeks
+          .map((w) => {
+            const cnt = wolByType.filter((a) => a.week === w).length;
+            const shortLbl = w.replace(/^Semaine\s+/i, "Sem. ");
+            return `<button type="button" class="week-chip selectable ${bm.selectedWeek === w ? "active" : ""}" data-week-scope="${esc(w)}">${esc(shortLbl)} (${cnt})</button>`;
+          })
+          .join("");
+      els.aiWeeksList.querySelectorAll("[data-week-scope]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          bm.selectedWeek = btn.dataset.weekScope;
+          updatePromptUI();
+        });
+      });
+    } else {
+      const weeks = T.getWeeksOfMonth(month);
+      els.aiWeeksList.innerHTML = weeks
+        .map((w) => `<span class="week-chip">${esc(w.label)}</span>`)
+        .join("");
+    }
+
+    const enabledArticles =
+      bm.selectedWeek === "all"
+        ? wolByType
+        : wolByType.filter((a) => a.week === bm.selectedWeek);
+
+    const promptText =
       enabledArticles.length > 0
         ? T.generateDetailedPromptFromWol(enabledArticles, params)
         : T.generateMonthPrepPrompt(params);
+    els.aiPromptOutput.value = promptText;
+
+    if (els.aiTokenEstimate) {
+      const tokens = T.estimateTokens(promptText);
+      const nFields = enabledArticles.reduce(
+        (s, a) => s + ((a.textFields && a.textFields.length) || 0),
+        0
+      );
+      if (enabledArticles.length > 0) {
+        els.aiTokenEstimate.textContent = `~${fmtNum(tokens)} tokens · ${enabledArticles.length} art. · ${nFields} champs${
+          tokens > 20000 ? " (privilégiez une semaine)" : ""
+        }`;
+      } else {
+        els.aiTokenEstimate.textContent = `~${fmtNum(tokens)} tokens`;
+      }
+      els.aiTokenEstimate.classList.toggle("warn", tokens > 20000);
+    }
+
     renderWolArticles();
   }
 
@@ -923,6 +1061,7 @@
         const found = Array.isArray(data.articles) ? data.articles : [];
         const added = mergeWolArticles(found);
         updatePromptUI();
+        if (bm.prepPack) refreshPrepPreview();
         const errCount = Array.isArray(data.errors) ? data.errors.length : 0;
         const sourceLabel = data.source === "static" ? "données pré-générées" : "en direct";
         els.aiWolStatus.textContent = `${found.length} article(s) trouvé(s) pour ${month} (${sourceLabel}) · ${added} ajouté(s)${
@@ -962,6 +1101,7 @@
         }
         const added = mergeWolArticles([data]);
         updatePromptUI();
+        if (bm.prepPack) refreshPrepPreview();
         els.aiWolStatus.textContent = added
           ? `Article ajouté : ${(data.location && data.location.title) || url}`
           : "Cet article est déjà dans la liste (données actualisées).";
@@ -977,25 +1117,57 @@
     });
   }
 
-  [els.aiMonth, els.aiLang, els.aiIncMwb, els.aiIncW, els.aiIncLff].forEach((el) => {
-    el.addEventListener("change", updatePromptUI);
-  });
+  [
+    els.aiMonth,
+    els.aiLang,
+    els.aiIncMwb,
+    els.aiIncW,
+    els.aiIncLff,
+    els.aiHighlightStyle,
+    els.aiMonoColor,
+    els.aiAnswerStyle,
+    els.aiIncludeNotes,
+  ]
+    .filter(Boolean)
+    .forEach((el) => {
+      el.addEventListener("change", () => {
+        savePrepPrefs();
+        updatePromptUI();
+        if (bm.prepPack && (el === els.aiHighlightStyle || el === els.aiMonoColor)) {
+          refreshPrepPreview();
+        }
+      });
+    });
+
+  if (els.aiAutoImageNotes) {
+    els.aiAutoImageNotes.addEventListener("change", () => {
+      savePrepPrefs();
+      if (bm.prepPack) refreshPrepPreview();
+    });
+  }
+  if (els.aiCustomTags) {
+    els.aiCustomTags.addEventListener("input", savePrepPrefs);
+  }
 
   els.aiBtnCopyPrompt.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(els.aiPromptOutput.value);
-      setStatus("Prompt IA copié dans le presse-papiers.", "success");
+      setStatus("Prompt copié dans le presse-papiers.", "success");
     } catch (_) {
       els.aiPromptOutput.select();
       document.execCommand("copy");
-      setStatus("Prompt IA copié.", "success");
+      setStatus("Prompt copié.", "success");
     }
   });
 
   els.aiBtnLoadSample.addEventListener("click", () => {
-    const sample = T.buildSampleMonthPrep(els.aiMonth.value || "2026-12", Number(els.aiLang.value));
+    const sample = T.buildSampleMonthPrep(
+      els.aiMonth.value || "2026-12",
+      Number(els.aiLang.value),
+      bm.wolArticles
+    );
     els.aiJsonInput.value = JSON.stringify(sample, null, 2);
-    parseAndRenderPack();
+    parseAndRenderPack(false);
   });
 
   els.aiBtnImportFile.addEventListener("click", () => els.aiJsonFile.click());
@@ -1003,60 +1175,169 @@
     const f = els.aiJsonFile.files && els.aiJsonFile.files[0];
     if (!f) return;
     els.aiJsonInput.value = await f.text();
-    parseAndRenderPack();
+    parseAndRenderPack(false);
   });
 
-  els.aiBtnParsePack.addEventListener("click", parseAndRenderPack);
+  els.aiBtnParsePack.addEventListener("click", () => parseAndRenderPack(false));
+  if (els.aiBtnAppendPack) {
+    els.aiBtnAppendPack.addEventListener("click", () => parseAndRenderPack(true));
+  }
 
-  function parseAndRenderPack() {
+  function refreshPrepPreview() {
+    if (!bm.prepPack) return;
+    bm.prepPreview = T.previewPrepPack(bm.prepPack, {
+      wolArticles: bm.wolArticles,
+      monoColorOverride: getMonoColorOverride(),
+      autoImageNotes: els.aiAutoImageNotes ? els.aiAutoImageNotes.checked : true,
+    });
+    renderPrepPreview();
+    renderWolArticles();
+  }
+
+  function parseAndRenderPack(appendMode) {
     try {
-      const pack = T.parsePrepPack(els.aiJsonInput.value);
-      bm.prepPack = pack;
-      renderPrepPreview();
+      const incoming = T.parsePrepPack(els.aiJsonInput.value, bm.wolArticles);
+      bm.prepPack =
+        appendMode && bm.prepPack ? T.mergePrepPacks(bm.prepPack, incoming) : incoming;
+      if (els.aiBtnAppendPack) els.aiBtnAppendPack.hidden = false;
+      refreshPrepPreview();
       els.aiPreviewWrap.hidden = false;
-      setStatus(`Pack de préparation validé (${pack.items.length} réunions/articles).`, "success");
+      const t = bm.prepPreview.totals;
+      setStatus(
+        `Pack validé (${bm.prepPack.items.length} article(s)) : ${t.resolved} surlignage(s) résolu(s), ${t.fieldsTotal}/${t.fieldsExpected} champ(s)${
+          t.sanitizedCount ? ` · ${t.sanitizedCount} mention(s) IA nettoyée(s)` : ""
+        }.`,
+        t.unresolved > 0 || t.fieldsMissing > 0 ? "warn" : "success"
+      );
     } catch (err) {
       setStatus(err.message, "error");
     }
   }
 
   function renderPrepPreview() {
+    const preview = bm.prepPreview;
     const pack = bm.prepPack;
-    if (!pack) return;
-    const enabledItems = pack.items.filter((i) => i.enabled !== false);
-    const totalHl = enabledItems.reduce((s, i) => s + i.highlights.length, 0);
-    const totalIf = enabledItems.reduce((s, i) => s + i.inputFields.length, 0);
-    const totalNotes = enabledItems.reduce((s, i) => s + i.notes.length, 0);
+    if (!preview || !pack) return;
+    const t = preview.totals;
 
-    els.aiPreviewSummary.textContent = `${enabledItems.length}/${pack.items.length} éléments sélectionnés · ${totalHl} surlignages · ${totalIf} champs texte · ${totalNotes} notes`;
+    els.aiPreviewSummary.textContent = `${t.enabledItems}/${pack.items.length} article(s) sélectionné(s) · ${t.resolved} surlignage(s) prêt(s) · ${t.fieldsTotal}${
+      t.fieldsExpected ? "/" + t.fieldsExpected : ""
+    } champ(s) texte · ${t.notesTotal} note(s)${
+      t.imageNotesTotal ? ` + ${t.imageNotesTotal} Image` : ""
+    }`;
 
-    els.aiPreviewList.innerHTML = pack.items
-      .map(
-        (item, idx) => `
+    if (els.aiPreviewBadges) {
+      const badges = [];
+      badges.push(`<span class="clean-badge">Aucune mention IA${t.sanitizedCount ? ` (${t.sanitizedCount} nettoyée${t.sanitizedCount > 1 ? "s" : ""})` : ""}</span>`);
+      if (t.repaired) badges.push(`<span class="tag-chip tag-both">${t.repaired} paragraphe(s) corrigé(s)</span>`);
+      if (t.sentenceFallback) badges.push(`<span class="tag-chip tag-a">${t.sentenceFallback} phrase(s) rapprochée(s)</span>`);
+      if (t.skippedTitle) badges.push(`<span class="tag-chip warn-chip">${t.skippedTitle} titre/question ignoré(s)</span>`);
+      if (t.overlapSkipped) badges.push(`<span class="tag-chip warn-chip">${t.overlapSkipped} chevauchement(s) évité(s)</span>`);
+      if (t.unresolved) badges.push(`<span class="tag-chip err-chip">${t.unresolved} citation(s) introuvable(s)</span>`);
+      if (t.fieldsMissing) badges.push(`<span class="tag-chip warn-chip">${t.fieldsMissing} champ(s) manquant(s)</span>`);
+      els.aiPreviewBadges.innerHTML = badges.join("");
+    }
+
+    els.aiPreviewList.innerHTML = preview.items
+      .map((item, idx) => {
+        const okHl = item.highlights.filter(
+          (h) => h.status === "resolved" || h.status === "repaired" || h.status === "sentence"
+        );
+        const badHl = item.highlights.filter(
+          (h) => h.status === "unresolved" || h.status === "skipped-title" || h.status === "overlap-skipped"
+        );
+
+        const hlRows = item.highlights
+          .map((h) => {
+            if (h.status === "resolved" || h.status === "repaired" || h.status === "sentence") {
+              const note =
+                h.status === "repaired"
+                  ? " · reciblé"
+                  : h.status === "sentence"
+                  ? " · phrase"
+                  : "";
+              return `<div class="hl-preview-row">
+                <span class="color-dot hl-c${h.colorIndex}"></span>
+                <span class="hl-pid">¶${h.identifier}${note}</span>
+                <span class="hl-snippet hl-bg${h.colorIndex}">${esc(h.matchedText)}</span>
+              </div>`;
+            }
+            const label =
+              h.status === "skipped-title"
+                ? "Titre/question ignoré"
+                : h.status === "overlap-skipped"
+                ? "Chevauchement évité"
+                : "Introuvable";
+            return `<div class="hl-preview-row hl-row-warn">
+              <span class="hl-pid">¶${esc(h.identifier)}</span>
+              <span><strong>${label}</strong>${h.quote ? ` — ${esc(h.quote.slice(0, 90))}` : ""}</span>
+            </div>`;
+          })
+          .join("");
+
+        const fieldRows = item.inputFields
+          .map(
+            (f) => `<div class="field-preview-row">
+              <code>${esc(f.textTag)}</code>
+              <div>
+                ${f.question ? `<div class="field-q">${esc(f.question.slice(0, 140))}</div>` : ""}
+                <div class="field-v">${esc(f.value)}</div>
+              </div>
+            </div>`
+          )
+          .join("");
+
+        const missingBox = item.missingFields.length
+          ? `<div class="missing-fields-box">
+              <strong>Champs manquants (${item.missingFields.length}) :</strong>
+              ${item.missingFields
+                .map((m) => `<div><code>${esc(m.textTag)}</code> ${esc(m.question.slice(0, 120))}</div>`)
+                .join("")}
+            </div>`
+          : "";
+
+        const noteRows = item.notes
+          .map(
+            (n) => `<div class="field-preview-row">
+              <code>¶${n.blockIdentifier ?? "—"}</code>
+              <div><strong>${esc(n.title || "Note")}</strong> — ${esc(n.content)}</div>
+            </div>`
+          )
+          .join("");
+
+        return `
         <div class="ai-item-card">
           <div class="ai-item-head">
             <label>
-              <input type="checkbox" data-pack-idx="${idx}" ${item.enabled !== false ? "checked" : ""} />
-              <span>${esc(item.category)} — ${esc(item.location.title || item.location.keySymbol)}</span>
+              <input type="checkbox" data-pack-idx="${idx}" ${item.enabled ? "checked" : ""} />
+              <span>${esc(item.category)} — ${esc(item.title)}</span>
             </label>
             <div class="ai-item-badges">
               <span class="week-chip">${esc(item.week)}</span>
-              <span class="tag-chip tag-a">${item.highlights.length} surlignages</span>
-              <span class="tag-chip tag-b">${item.inputFields.length} champs</span>
-              <span class="tag-chip tag-both">${item.notes.length} notes</span>
+              <span class="tag-chip tag-a">${okHl.length} surlignage(s)${badHl.length ? ` (${badHl.length} ignoré/err.)` : ""}</span>
+              <span class="tag-chip ${item.missingFields.length ? "warn-chip" : "tag-b"}">${item.inputFields.length}${
+                item.inputFields.length + item.missingFields.length > item.inputFields.length
+                  ? "/" + (item.inputFields.length + item.missingFields.length)
+                  : ""
+              } champ(s)</span>
+              <span class="tag-chip tag-both">${item.notes.length}${item.imageNotesCount ? `+${item.imageNotesCount} img` : ""} note(s)</span>
             </div>
           </div>
-          <div class="ai-item-details">
-            <code>${esc(item.location.keySymbol)} · doc ${esc(item.location.documentId ?? "—")} · éd. ${esc(item.location.issueTagNumber ?? 0)}</code>
-          </div>
-        </div>`
-      )
+          <details class="ai-item-expand">
+            <summary><code>${esc(item.keySymbol)} · doc ${esc(item.docId ?? "—")}</code> — Voir les extraits surlignés et réponses</summary>
+            ${hlRows ? `<div class="preview-subhead">Surlignages</div><div class="hl-preview-list">${hlRows}</div>` : ""}
+            ${fieldRows ? `<div class="preview-subhead">Réponses (${item.inputFields.length})</div>${fieldRows}` : ""}
+            ${missingBox}
+            ${noteRows ? `<div class="preview-subhead">Notes (${item.notes.length})</div>${noteRows}` : ""}
+          </details>
+        </div>`;
+      })
       .join("");
 
     els.aiPreviewList.querySelectorAll("[data-pack-idx]").forEach((cb) => {
       cb.addEventListener("change", () => {
         pack.items[Number(cb.dataset.packIdx)].enabled = cb.checked;
-        renderPrepPreview();
+        refreshPrepPreview();
       });
     });
   }
@@ -1072,7 +1353,10 @@
         bm.prepPack,
         {
           overwriteInputFields: els.aiOverwriteInputs.checked,
-          addDefaultTags: els.aiAddDefaultTags.checked,
+          autoImageNotes: els.aiAutoImageNotes ? els.aiAutoImageNotes.checked : true,
+          customTags: parseCustomTags(),
+          addDefaultTags: false,
+          monoColorOverride: getMonoColorOverride(),
           wolArticles: bm.wolArticles,
         },
         SQL,
@@ -1085,28 +1369,22 @@
       renderOverview();
       renderEditor();
       renderArchiveInfo();
-      const hlParts = [`${summary.highlightsSkipped} doublons évités`];
-      if (summary.quotesResolved) {
-        hlParts.push(`${summary.quotesResolved} citations converties en positions exactes`);
-      }
-      if (summary.highlightsRepaired) {
-        hlParts.push(`${summary.highlightsRepaired} paragraphes corrigés`);
-      }
-      if (summary.highlightsFallback) {
-        hlParts.push(`${summary.highlightsFallback} surlignés sur le paragraphe entier (citation introuvable)`);
-      }
-      if (summary.highlightsOnTitleOrQuestion) {
-        hlParts.push(`${summary.highlightsOnTitleOrQuestion} titres/questions ignorés`);
-      }
-      if (summary.highlightsUnresolved) {
-        hlParts.push(`${summary.highlightsUnresolved} NON intégrés (pid sans texte)`);
-      }
-      const noteParts = [`+${summary.notesAdded} notes`];
-      if (summary.imageNotesAdded) noteParts.push(`dont ${summary.imageNotesAdded} notes « Image »`);
-      const statusMsg = `Préparation intégrée ! +${summary.highlightsAdded} surlignages (${hlParts.join(", ")}), +${summary.inputFieldsAdded} champs (${summary.inputFieldsUpdated} mis à jour), ${noteParts.join(" ")}, +${summary.locationsCreated} emplacements. Cliquez sur « Exporter .jwlibrary ».`;
+
+      const hlParts = [`${summary.highlightsSkipped} doublon(s)/chevauchement(s) évité(s)`];
+      if (summary.quotesResolved) hlParts.push(`${summary.quotesResolved} citation(s) résolue(s)`);
+      if (summary.highlightsRepaired) hlParts.push(`${summary.highlightsRepaired} paragraphe(s) corrigé(s)`);
+      if (summary.highlightsSentence) hlParts.push(`${summary.highlightsSentence} phrase(s) rapprochée(s)`);
+      if (summary.highlightsOnTitleOrQuestion) hlParts.push(`${summary.highlightsOnTitleOrQuestion} titre(s)/question(s) ignoré(s)`);
+      if (summary.highlightsUnresolved) hlParts.push(`${summary.highlightsUnresolved} introuvable(s)`);
+
+      const noteParts = [`+${summary.notesAdded} note(s)`];
+      if (summary.imageNotesAdded) noteParts.push(`dont ${summary.imageNotesAdded} Image`);
+      if (summary.sanitizedCount) noteParts.push(`${summary.sanitizedCount} mention(s) IA nettoyée(s)`);
+
+      const statusMsg = `Préparation intégrée ! +${summary.highlightsAdded} surlignage(s) (${hlParts.join(", ")}), +${summary.inputFieldsAdded} champ(s) (${summary.inputFieldsUpdated} mis à jour), ${noteParts.join(" · ")}, +${summary.locationsCreated} emplacement(s). Cliquez sur « Exporter .jwlibrary ».`;
       setStatus(statusMsg, summary.highlightsUnresolved ? "warn" : "success");
       if (summary.unresolved && summary.unresolved.length > 0) {
-        console.warn("Surlignages non intégrés (aucun paragraphe correspondant dans les articles WOL) :", summary.unresolved);
+        console.warn("Surlignages non intégrés :", summary.unresolved);
       }
     } catch (err) {
       console.error(err);
@@ -1114,5 +1392,6 @@
     }
   });
 
+  loadPrepPrefs();
   updatePromptUI();
 })();

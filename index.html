@@ -394,14 +394,14 @@
         <!-- 3. Préparation réunions (IA / Mois) -->
         <div class="bm-panel" id="bmpanel-ai" hidden>
           <div class="ai-notice">
-            <strong>Mode d'emploi rapide (1 mois d'un coup) :</strong>
-            choisissez le mois, copiez le prompt généré dans votre IA préférée (ChatGPT, Claude, Gemini…), puis collez la réponse JSON ci-dessous pour ajouter d'un seul coup les surlignages, champs texte et notes dans votre sauvegarde.
-            <small>Note : l'app ne lit pas les fichiers <code>.jwpub</code> externes et n'appelle pas d'API IA distante — vous gardez un contrôle total sur vos données avant intégration.</small>
+            <strong>Préparation rapide (mois complet ou semaine par semaine) :</strong>
+            récupérez les articles sur <code>wol.jw.org</code>, choisissez votre portée et votre style, copiez le prompt optimisé dans votre IA, puis collez le JSON retourné pour ajouter des surlignages naturels, des réponses orales et des notes — <strong>sans aucune mention d'IA dans la sauvegarde finale</strong>.
+            <small>Traitement 100 % local : aucun appel d'API IA distante, aucune étiquette « Prép IA » ajoutée.</small>
           </div>
 
           <div class="ai-grid">
             <div class="ai-box">
-              <h3>A. Paramètres du mois &amp; Prompt IA</h3>
+              <h3>A. Paramètres &amp; Prompt optimisé</h3>
               <div class="options-grid" style="margin-top: 10px;">
                 <div class="option-item">
                   <label for="aiMonth">Mois à préparer</label>
@@ -426,7 +426,45 @@
                 <label><input type="checkbox" id="aiIncLff" checked /> Étude biblique de l’assemblée (<code>wcg</code>, <code>lff</code>…)</label>
               </div>
 
-              <div id="aiWeeksList" class="weeks-chips"></div>
+              <div class="prep-options-grid">
+                <div class="option-item">
+                  <label for="aiHighlightStyle">Style de surlignage</label>
+                  <select id="aiHighlightStyle">
+                    <option value="natural" selected>Naturel &amp; sobre (3 couleurs)</option>
+                    <option value="mono">Couleur unique (ultra naturel)</option>
+                    <option value="rich">Code couleur complet (6 couleurs)</option>
+                  </select>
+                </div>
+                <div class="option-item" id="aiMonoColorWrap" hidden>
+                  <label for="aiMonoColor">Couleur unique</label>
+                  <select id="aiMonoColor">
+                    <option value="1" selected>Jaune</option>
+                    <option value="2">Vert</option>
+                    <option value="3">Bleu</option>
+                    <option value="4">Rose</option>
+                    <option value="5">Orange</option>
+                    <option value="6">Violet</option>
+                  </select>
+                </div>
+                <div class="option-item">
+                  <label for="aiAnswerStyle">Style des réponses</label>
+                  <select id="aiAnswerStyle">
+                    <option value="natural" selected>Naturel &amp; oral (recommandé)</option>
+                    <option value="concise">Concis (économe en tokens)</option>
+                    <option value="detailed">Développé &amp; approfondi</option>
+                  </select>
+                </div>
+              </div>
+
+              <label class="checkbox-row compact-check" style="margin: 8px 0 10px;">
+                <input type="checkbox" id="aiIncludeNotes" checked />
+                <span>
+                  <strong>Inclure des notes de synthèse</strong>
+                  <small>Décochez pour économiser encore plus de tokens en sortie.</small>
+                </span>
+              </label>
+
+              <div id="aiWeeksList" class="weeks-chips" aria-label="Portée du prompt"></div>
 
               <!-- Scraping wol.jw.org -->
               <div class="wol-box">
@@ -445,11 +483,14 @@
               </div>
 
               <div class="option-item" style="margin-top: 10px;">
-                <label for="aiPromptOutput">2. Prompt précis prêt à copier pour votre IA</label>
+                <div class="prompt-label-row">
+                  <label for="aiPromptOutput">2. Prompt optimisé prêt à copier</label>
+                  <span id="aiTokenEstimate" class="token-badge"></span>
+                </div>
                 <textarea id="aiPromptOutput" rows="9" readonly class="mono-textarea"></textarea>
               </div>
               <div class="btn-row" style="margin-top: 8px;">
-                <button type="button" class="btn btn-primary" id="aiBtnCopyPrompt">Copier le prompt IA</button>
+                <button type="button" class="btn btn-primary" id="aiBtnCopyPrompt">Copier le prompt</button>
                 <button type="button" class="btn btn-secondary" id="aiBtnLoadSample">Charger un exemple</button>
               </div>
             </div>
@@ -457,13 +498,14 @@
             <div class="ai-box">
               <h3>B. Importer la préparation JSON (<code>jw-prep-pack</code>)</h3>
               <div class="option-item" style="margin-top: 10px;">
-                <label for="aiJsonInput">Collez le JSON généré par l'IA (ou importez un fichier <code>.json</code>)</label>
-                <textarea id="aiJsonInput" rows="11" class="mono-textarea" placeholder='{"format":"jw-prep-pack","month":"2026-12","items":[...]}'></textarea>
+                <label for="aiJsonInput">Collez le JSON retourné (v2 compact ou v1, un ou plusieurs blocs) ou importez un fichier <code>.json</code></label>
+                <textarea id="aiJsonInput" rows="11" class="mono-textarea" placeholder='{"format":"jw-prep-pack","v":2,"items":[{"d":2026566,"h":[[7,1,"début…fin"]],"f":{"tt47":"Réponse naturelle."}}]}'></textarea>
               </div>
               <div class="btn-row" style="margin-top: 8px;">
                 <input type="file" id="aiJsonFile" hidden />
                 <button type="button" class="btn btn-secondary" id="aiBtnImportFile">Importer .json</button>
                 <button type="button" class="btn btn-primary" id="aiBtnParsePack">Analyser l'aperçu</button>
+                <button type="button" class="btn btn-secondary" id="aiBtnAppendPack" hidden>+ Ajouter au pack</button>
               </div>
               <label class="checkbox-row" style="margin-top: 10px;">
                 <input type="checkbox" id="aiOverwriteInputs" />
@@ -473,20 +515,26 @@
                 </span>
               </label>
               <label class="checkbox-row" style="margin-top: 8px;">
-                <input type="checkbox" id="aiAddDefaultTags" checked />
+                <input type="checkbox" id="aiAutoImageNotes" checked />
                 <span>
-                  <strong>Ajouter automatiquement les étiquettes par défaut</strong>
-                  <small>Ex. <code>Prép IA</code> et le mois (<code>2026-12</code>) sur les notes ajoutées.</small>
+                  <strong>Ajouter les notes « Image »</strong>
+                  <small>Ajoute la description <code>alt</code> des illustrations (sans créer d'étiquette superflue).</small>
                 </span>
               </label>
+              <div class="option-item" style="margin-top: 10px;">
+                <label for="aiCustomTags">Étiquettes optionnelles sur les notes</label>
+                <input type="text" id="aiCustomTags" placeholder="Aucune par défaut (ex. Étude, 2026-12)" />
+                <small class="muted" style="font-size: 0.77rem;">Aucune étiquette ni mention d'IA n'est ajoutée dans le fichier final.</small>
+              </div>
             </div>
           </div>
 
           <div id="aiPreviewWrap" class="ai-preview-wrap" hidden>
             <div class="result-header" style="margin-bottom: 12px;">
               <div>
-                <h3>Aperçu avant intégration</h3>
+                <h3>Aperçu détaillé avant intégration</h3>
                 <p class="muted" id="aiPreviewSummary"></p>
+                <div id="aiPreviewBadges" class="ai-preview-badges"></div>
               </div>
               <button type="button" class="btn btn-download" id="aiBtnApplyPack">
                 Intégrer dans la sauvegarde

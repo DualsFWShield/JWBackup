@@ -634,7 +634,7 @@
       type: 0,
       userDataBackup: {
         lastModifiedDate: nowIso,
-        deviceName: sourceBackup.deviceName || "JW Library Backup Manipulation",
+        deviceName: sourceBackup.deviceName || "JW Library",
         databaseName: "userData.db",
         hash: dbHash,
         schemaVersion: Number(sourceBackup.schemaVersion || 16),
@@ -826,8 +826,251 @@
   }
 
   /**
-   * AI Monthly Meeting Prep helpers
+   * Anti-AI sanitization helpers
    */
+  const AI_TAG_EXACT_RE =
+    /^(?:pr[ée]p(?:aration)?\s*[-_ ]?\s*i\.?a\.?|i\.?a\.?|a\.?i\.?(?:\s*[-_ ]?\s*prep)?|chatgpt|claude|gemini|openai|anthropic|llm|g[ée]n[ée]r[ée]\s*par\s*(?:l['’]?)?ia|assistant\s*ia|auto[- ]?pr[ée]p)$/i;
+  const AI_TAG_SUB_RE =
+    /\b(?:pr[ée]p(?:aration)?\s*ia|ai\s*prep|g[ée]n[ée]r[ée]\s*par\s*(?:l['’]?)?ia|chatgpt|claude|gemini)\b/i;
+
+  function isAiMentionTag(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return false;
+    return AI_TAG_EXACT_RE.test(clean) || AI_TAG_SUB_RE.test(clean);
+  }
+
+  function sanitizeTagList(tags) {
+    const out = [];
+    const seen = new Set();
+    let removedCount = 0;
+    for (const raw of Array.isArray(tags) ? tags : []) {
+      const clean = String(raw == null ? "" : raw).trim();
+      if (!clean) continue;
+      if (isAiMentionTag(clean)) {
+        removedCount++;
+        continue;
+      }
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return { tags: out, removedCount };
+  }
+
+  function sanitizeTextNoAi(text, options) {
+    const opts = options || {};
+    const original = String(text == null ? "" : text);
+    let s = original.trim();
+    if (!s) return { text: "", cleaned: 0 };
+    let cleaned = 0;
+
+    const leadingRules = [
+      /^\[?(?:pr[ée]p(?:aration)?\s*[-_ ]?\s*i\.?a\.?|i\.?a\.?|a\.?i\.?|chatgpt|claude|gemini)\]?\s*[:\-–—]\s*/i,
+      /^(?:voici\s+(?:ma|une|la)\s+r[ée]ponse\s*:\s*|r[ée]ponse\s+(?:sugg[ée]r[ée]e|propos[ée]e|i\.?a\.?)\s*:\s*)/i,
+    ];
+    if (opts.stripLeadingAnswerPrefix) {
+      leadingRules.push(/^r[ée]ponse\s*:\s*(?!a\))/i);
+    }
+    const trailingRules = [
+      /\s*(?:\((?:g[ée]n[ée]r[ée]e?\s*par\s*(?:l['’]?)?i\.?a\.?|pr[ée]p(?:aration)?\s*i\.?a\.?|ai\s*prep|chatgpt|claude|gemini)\)|[—–-]\s*(?:pr[ée]p(?:aration)?\s*i\.?a\.?|g[ée]n[ée]r[ée]\s*par\s*(?:l['’]?)?i\.?a\.?))(\.?)\s*$/i,
+    ];
+
+    for (let pass = 0; pass < 2; pass++) {
+      let changed = false;
+      for (const re of leadingRules) {
+        const next = s.replace(re, "");
+        if (next !== s) {
+          s = next.trimStart();
+          cleaned++;
+          changed = true;
+        }
+      }
+      for (const re of trailingRules) {
+        const next = s.replace(re, "$1");
+        if (next !== s) {
+          s = next.trimEnd();
+          cleaned++;
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    return { text: s.trim(), cleaned };
+  }
+
+  /**
+   * WOL text healing & paragraph classification (also fixes pre-generated JSONs)
+   */
+  function healWolText(text) {
+    return String(text || "")
+      .replace(/[\u00a0\u202f]/g, " ")
+      .replace(/\u200b/g, "")
+      .replace(
+        /\b(l|d|qu|s|n|j|c|m|t|jusqu|puisqu|lorsqu|quelqu|presqu|aujourd)([’'])\s+(?=[a-zà-öø-ÿ])/gi,
+        "$1$2"
+      )
+      .replace(/\bn\s+o(?=\s+\d)/g, "no")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function healWolTextForPrompt(text) {
+    return healWolText(text)
+      .replace(/\(\s+/g, "(")
+      .replace(/\s+\)/g, ")")
+      .replace(/\s+([.,])/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function estimateTokens(text) {
+    return Math.ceil(String(text || "").length / 3.6);
+  }
+
+  function extractBibleReadingFromMwb(article) {
+    if (!article || !Array.isArray(article.paragraphs)) return "";
+    const ks = String((article.location && article.location.keySymbol) || "").toLowerCase();
+    if (ks !== "mwb") return "";
+    for (const p of article.paragraphs.slice(0, 5)) {
+      const txt = healWolText(p.text);
+      if (Number(p.pid) === 2 && txt && txt.length <= 60) return txt;
+      if (
+        txt.length <= 45 &&
+        txt === txt.toUpperCase() &&
+        /^[1-3]?\s*[A-ZÀ-ŸÉÈÊËÎÏÔÛÜÇ]+\s+\d+/.test(txt) &&
+        !/\b(JANVIER|F[ÉE]VRIER|MARS|AVRIL|MAI|JUIN|JUILLET|AO[ÛU]T|SEPTEMBRE|OCTOBRE|NOVEMBRE|D[ÉE]CEMBRE)\b/.test(
+          txt
+        )
+      ) {
+        return txt;
+      }
+    }
+    return "";
+  }
+
+  function classifyArticleParagraphs(article) {
+    const paragraphs = (article && article.paragraphs) || [];
+    const textFields = (article && article.textFields) || [];
+    const images = (article && article.images) || [];
+    const ks = String((article && article.location && article.location.keySymbol) || "").toLowerCase();
+
+    const fieldByQPid = new Map();
+    const questionPidSet = new Set();
+    for (const f of textFields) {
+      if (f && f.questionPid != null) {
+        const qpid = Number(f.questionPid);
+        if (Number.isFinite(qpid)) {
+          questionPidSet.add(qpid);
+          if (!fieldByQPid.has(qpid)) fieldByQPid.set(qpid, []);
+          fieldByQPid.get(qpid).push(f);
+        }
+      }
+    }
+
+    const captionPidSet = new Set();
+    for (const im of images) {
+      if (im && im.caption && im.pid != null && Number.isFinite(Number(im.pid))) {
+        captionPidSet.add(Number(im.pid));
+      }
+    }
+
+    const results = [];
+    let inExploreNoFieldSection = false;
+    const isShortUpper = (txt, wc) =>
+      wc <= 8 && txt === txt.toUpperCase() && /[A-ZÀ-Ÿ]/.test(txt);
+
+    for (const p of paragraphs) {
+      const pid = Number(p.pid);
+      const rawTxt = healWolText(p.text);
+      const wc = Number(p.wordCount) || (rawTxt ? rawTxt.split(/\s+/).length : 0);
+
+      let role = "body";
+      let highlightable = true;
+
+      if (questionPidSet.has(pid)) {
+        role = "question";
+        highlightable = false;
+        inExploreNoFieldSection = false;
+      } else if (p.isHeading) {
+        role = "heading";
+        highlightable = false;
+        inExploreNoFieldSection =
+          (ks === "wcg" || ks === "lff") &&
+          /^(?:[àa]\s+d[ée]couvrir\s+aussi|explore|pour\s+en\s+savoir\s+plus|learn\s+more)$/i.test(
+            rawTxt
+          );
+      } else if (captionPidSet.has(pid)) {
+        role = "caption";
+        highlightable = false;
+      } else if (
+        /^\(\s*\d+\s*min\s*\)\.?$/i.test(rawTxt) ||
+        /^(?:CANTIQUE|SONG)\s+\d+/i.test(rawTxt) ||
+        /^\[\s*(?:Montrer|Play|Lire|Afficher)\b/i.test(rawTxt) ||
+        /\(\d+:\d{2}\)\s*$/.test(rawTxt) ||
+        /^\d{1,2}\s*[-–]\s*\d{1,2}\s+[A-ZÀ-Ÿ]+(?:\s+\d{4})?$/i.test(rawTxt) ||
+        /^\d{1,2}\s+[A-ZÀ-Ÿ]+(?:\s+\d{4})?\s*[-–]\s*\d{1,2}\s+[A-ZÀ-Ÿ]+(?:\s+\d{4})?$/i.test(
+          rawTxt
+        ) ||
+        isShortUpper(rawTxt, wc) ||
+        (wc <= 4 && /^Illustration\s+[A-Z]\b/i.test(rawTxt)) ||
+        /^[a-z]\s+(?:Dans cet article|Les pr[ée]noms|In this article|Voir\b)/i.test(rawTxt) ||
+        (inExploreNoFieldSection && !/\?/.test(rawTxt))
+      ) {
+        role = "meta";
+        highlightable = false;
+      } else if (
+        /^(?:SUJET DE M[ÉE]DITATION|QUESTION|QUE R[ÉE]PONDRAIS-TU|MEDITATE ON)\s*:/i.test(
+          rawTxt
+        ) ||
+        (/^\d+(?:\s*[-–]\s*\d+)?\.\s/.test(rawTxt) && (/\?/.test(rawTxt) || wc <= 40)) ||
+        (p.isQuestion &&
+          wc <= 30 &&
+          /\?\s*(?:[A-Z]|\([^)]+\)\.?)*$/.test(rawTxt) &&
+          !/[.!]\s+[A-ZÀ-Ÿ]/.test(rawTxt.slice(0, -1)))
+      ) {
+        role = "question";
+        highlightable = false;
+      }
+
+      results.push({
+        pid,
+        text: rawTxt,
+        promptText: healWolTextForPrompt(rawTxt),
+        wordCount: wc,
+        role,
+        highlightable,
+        fields: fieldByQPid.get(pid) || [],
+      });
+    }
+
+    return results;
+  }
+
+  function isReferenceOnlyArticle(article) {
+    if (!article) return false;
+    const fields = article.textFields || [];
+    if (fields.length > 0) return false;
+    const title = String((article.location && article.location.title) || "");
+    if (/frise chronologique|timeline|chronologie|partie\s+\d+/i.test(title)) return true;
+    const classified = classifyArticleParagraphs(article);
+    const bodyCount = classified.filter((c) => c.highlightable).length;
+    if (bodyCount <= 2) return true;
+    const paras = article.paragraphs || [];
+    const shortCount = paras.filter((p) => (p.wordCount || 0) <= 4).length;
+    return paras.length > 0 && shortCount / paras.length > 0.6;
+  }
+
+  function isPearlsQuestion(txt) {
+    return (
+      /quelles perles spirituelles[^?]*tir[ée]es de la lecture de la bible/i.test(
+        String(txt || "")
+      ) ||
+      /what spiritual gems have you found[^?]*bible reading/i.test(String(txt || ""))
+    );
+  }
+
   function getWeeksOfMonth(yearMonth) {
     const [yStr, mStr] = String(yearMonth || "2026-12").split("-");
     const year = Number(yStr) || 2026;
@@ -836,7 +1079,6 @@
     const last = new Date(Date.UTC(year, month + 1, 0));
 
     const weeks = [];
-    // Find first Monday on or before the 1st of the month (or start at day 1)
     let cur = new Date(first);
     while (cur <= last) {
       const start = new Date(cur);
@@ -860,7 +1102,28 @@
     return weeks;
   }
 
-  function generateMonthPrepPrompt(opts) {
+  function buildPaletteInstruction(highlightStyle, monoColor) {
+    if (highlightStyle === "mono") {
+      const c = parseColorIndex(monoColor || 1);
+      return `Couleur unique : utilise UNIQUEMENT le code ${c} (${COLOR_MAP[c] || "Jaune"}) pour tous les surlignages (style sobre et naturel).`;
+    }
+    if (highlightStyle === "rich") {
+      return "Couleurs : 1=Jaune (idée principale/réponse), 2=Vert (commentaire/encouragement), 3=Bleu (verset clé/perle), 4=Rose (application pratique), 5=Orange (exemple/illustration), 6=Violet (point à retenir).";
+    }
+    return "Couleurs (sobre & naturel, 3 max) : 1=Jaune (réponse directe/idée clé, majoritaire), 3=Bleu (verset clé/perle biblique), 2=Vert (application pratique/point à commenter).";
+  }
+
+  function buildAnswerInstruction(answerStyle) {
+    if (answerStyle === "concise") {
+      return "Style concis : 1 phrase courte (ou puces brèves) naturelle et directe, prête pour l'oral.";
+    }
+    if (answerStyle === "detailed") {
+      return "Style développé : 2 à 4 phrases naturelles et complètes avec verset clé et application concrète, prêtes à dire à l'oral.";
+    }
+    return "Style naturel & oral : 1 à 3 phrases fluides à la 1re personne (« nous »/« je »), sans tournure scolaire ni jargon, prêtes à être exprimées avec mes propres mots.";
+  }
+
+  function generateMonthPrepPrompt(opts = {}) {
     const month = opts.month || "2026-12";
     const issueTag = Number(month.replace("-", "") + "00");
     const lang = opts.mepsLanguage != null ? Number(opts.mepsLanguage) : 3;
@@ -868,63 +1131,73 @@
     const includeMwb = opts.includeMwb !== false;
     const includeW = opts.includeW !== false;
     const includeLff = opts.includeLff !== false;
+    const includeNotes = opts.includeNotes !== false;
 
     const types = [];
-    if (includeMwb) types.push('Réunion Vie et ministère (`keySymbol: "mwb"`)');
-    if (includeW) types.push('Tour de Garde d\'étude (`keySymbol: "w"`)');
-    if (includeLff) types.push('Étude biblique (`keySymbol: "lff"` ou autre livre)');
+    if (includeMwb) types.push('Vie et ministère (`"mwb"`)');
+    if (includeW) types.push('Tour de Garde (`"w"`)');
+    if (includeLff) types.push('Étude biblique (`"wcg"`, `"lff"`)');
 
-    return `Tu es un assistant d'étude biblique pour JW Library.
-Prépare le mois complet **${month}** (${weeks.length} semaines) :
-${weeks.map((w, i) => `  ${i + 1}. ${w.label}`).join("\n")}
+    const notesSchema = includeNotes
+      ? ',"notes":[{"title":"Points clés","content":"Résumé bref et application.","blockIdentifier":1}]'
+      : "";
 
-Types de réunions à préparer :
-${types.map((t) => `- ${t}`).join("\n")}
+    return `Prépare les réunions JW Library du mois **${month}** (${weeks.length} semaines) :
+${weeks.map((w, i) => `${i + 1}. ${w.label}`).join("\n")}
+Types : ${types.join(", ")}.
 
-Renvoyez **UNIQUEMENT** un objet JSON valide au format \`jw-prep-pack\` ci-dessous (pas de texte autour) :
+Règles :
+- Surlignages naturels et complets (6–25 mots par idée clé, jamais un paragraphe entier ni un titre/question).
+- ${buildPaletteInstruction(opts.highlightStyle || "natural", opts.monoColor || 1)}
+- ${buildAnswerInstruction(opts.answerStyle || "natural")}
+- Aucune mention d'IA, d'assistant ni d'étiquette « Prép IA » nulle part.
+- Renvoie **UNIQUEMENT** un objet JSON valide au format \`jw-prep-pack\` (sans texte autour) :
 
 \`\`\`json
-{
-  "format": "jw-prep-pack",
-  "version": 1,
-  "month": "${month}",
-  "defaultTags": ["Prép IA", "${month}"],
-  "items": [
-    {
-      "week": "${weeks[0] ? weeks[0].label : "Semaine 1"}",
-      "category": "Tour de Garde",
-      "location": {
-        "keySymbol": "w",
-        "documentId": 202600001,
-        "issueTagNumber": ${issueTag},
-        "mepsLanguage": ${lang},
-        "type": 0,
-        "title": "Tour de Garde — Titre de l'article"
-      },
-      "highlights": [
-        { "paragraph": 1, "startToken": 0, "endToken": 12, "color": "Jaune", "reason": "Idée principale" },
-        { "paragraph": 3, "startToken": 5, "endToken": 18, "color": "Vert", "reason": "Réponse à la question" }
-      ],
-      "inputFields": [
-        { "textTag": "tt14", "value": "Réponse brève et naturelle prête pour la réunion." }
-      ],
-      "notes": [
-        { "title": "Points clés", "content": "Résumé court + application pratique.", "blockIdentifier": 1, "tags": ["Réponse"] }
-      ]
-    }
-  ]
-}
-\`\`\`
-
-Consignes :
-- Couleurs autorisées pour \`color\` : \`Jaune\` (1), \`Vert\` (2), \`Bleu\` (3), \`Rose\` (4), \`Orange\` (5), \`Violet\` (6).
-- Remplis chaque semaine du mois (${weeks.length} semaines).
-- Utilise les \`documentId\` et \`textTag\` réels de la publication si tu les connais (ou laisse un placeholder clair que je pourrai ajuster avant import).
-- Réponses courtes, naturelles et faciles à exprimer avec mes propres mots.`;
+{"format":"jw-prep-pack","version":1,"month":"${month}","items":[{"week":"${
+      weeks[0] ? weeks[0].label : "Semaine 1"
+    }","category":"Tour de Garde","location":{"keySymbol":"w","documentId":202600001,"issueTagNumber":${issueTag},"mepsLanguage":${lang},"type":0,"title":"Titre de l'article"},"highlights":[{"paragraph":7,"colorIndex":1,"quote":"début exact…fin exacte"}],"inputFields":[{"textTag":"tt47","value":"Réponse naturelle."}]${notesSchema}}]}
+\`\`\``;
   }
 
-  function buildSampleMonthPrep(month, mepsLanguage = 3) {
+  function makeCompactQuote(text) {
+    const clean = healWolTextForPrompt(text);
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length <= 8) return clean;
+    const target = Math.min(20, words.length);
+    return `${words.slice(0, 3).join(" ")}…${words.slice(target - 3, target).join(" ")}`;
+  }
+
+  function buildSampleMonthPrep(month, mepsLanguage = 3, wolArticles = []) {
     const cleanMonth = String(month || "2026-12");
+    const enabledWol = (wolArticles || []).filter((a) => a && a.enabled !== false && a.location && a.location.documentId != null);
+    if (enabledWol.length > 0) {
+      const sampleArts = enabledWol.slice(0, 2);
+      const items = sampleArts.map((art) => {
+        const classified = classifyArticleParagraphs(art);
+        const bodies = classified.filter((c) => c.highlightable && c.wordCount >= 8).slice(0, 3);
+        const h = bodies.map((b, i) => [
+          b.pid,
+          i === 1 ? 3 : i === 2 ? 2 : 1,
+          makeCompactQuote(b.promptText),
+        ]);
+        const f = {};
+        for (const tf of (art.textFields || []).slice(0, 2)) {
+          f[tf.textTag] = "Idée principale à exprimer avec mes propres mots à la réunion.";
+        }
+        const n = bodies.length
+          ? [[bodies[0].pid, "Point à retenir", "Résumer en une phrase avec le verset principal."]]
+          : [];
+        return { d: Number(art.location.documentId), h, f, n };
+      });
+      return {
+        format: "jw-prep-pack",
+        v: 2,
+        month: cleanMonth,
+        items,
+      };
+    }
+
     const issueTag = Number(cleanMonth.replace("-", "") + "00");
     const baseDoc = Number(cleanMonth.replace("-", "") + "01");
     const weeks = getWeeksOfMonth(cleanMonth);
@@ -944,80 +1217,20 @@ Consignes :
           title: `Vie et ministère — ${w.label}`,
         },
         highlights: [
-          {
-            paragraph: 2,
-            startToken: 0,
-            endToken: 10,
-            color: "Jaune",
-            reason: "Trésors de la Parole de Dieu — idée principale",
-          },
-          {
-            paragraph: 5,
-            startToken: 4,
-            endToken: 15,
-            color: "Bleu",
-            reason: "Perle spirituelle à commenter",
-          },
+          { paragraph: 8, startToken: 0, endToken: 10, colorIndex: 1 },
+          { paragraph: 9, startToken: 0, endToken: 9, colorIndex: 3 },
         ],
         inputFields: [
           {
             textTag: "tt14",
             value: `Réponse semaine ${n} : ce récit souligne la patience et la fidélité de Jéhovah.`,
           },
-          {
-            textTag: "tt19",
-            value: `Application semaine ${n} : encourager un membre de l'assemblée après la réunion.`,
-          },
         ],
         notes: [
           {
             title: `Perle spirituelle — Sem. ${n}`,
             content: `Idée brève pour le commentaire (${w.label}) : rester simple et centré sur le verset.`,
-            blockIdentifier: 5,
-            tags: ["Perle"],
-          },
-        ],
-      });
-
-      items.push({
-        week: w.label,
-        category: "Tour de Garde",
-        location: {
-          keySymbol: "w",
-          documentId: baseDoc + 200 + idx,
-          issueTagNumber: issueTag,
-          mepsLanguage,
-          type: 0,
-          title: `Tour de Garde — Étude sem. ${n} (${cleanMonth})`,
-        },
-        highlights: [
-          {
-            paragraph: 1,
-            startToken: 0,
-            endToken: 11,
-            color: "Jaune",
-            reason: "Introduction / idée clé",
-          },
-          {
-            paragraph: 4,
-            startToken: 0,
-            endToken: 14,
-            color: "Vert",
-            reason: "Réponse directe à la question",
-          },
-        ],
-        inputFields: [
-          {
-            textTag: "tt15",
-            value: `Révision sem. ${n} : confiance en Jéhovah, prière et persévérance.`,
-          },
-        ],
-        notes: [
-          {
-            title: `Idée d'introduction — TG sem. ${n}`,
-            content: `Résumer l'article en 1 phrase + noter le verset principal pour la conclusion.`,
-            blockIdentifier: 1,
-            tags: ["Tour de Garde"],
+            blockIdentifier: 8,
           },
         ],
       });
@@ -1027,7 +1240,6 @@ Consignes :
       format: "jw-prep-pack",
       version: 1,
       month: cleanMonth,
-      defaultTags: ["Prép IA", cleanMonth],
       items,
     };
   }
@@ -1040,24 +1252,15 @@ Consignes :
       .replace(/[’‘]/g, "'");
   }
 
-  /**
-   * Tokenize text exactly like JW Library does for BlockRange token indices:
-   * - split on whitespace
-   * - brackets ( ) [ ] { }, quotation marks « » " and ellipsis … are always separate tokens
-   *   (e.g. "Mikmas[h]" -> Mikmas [ h ], "début…" -> début …)
-   * - dots/commas/?!; are detached only at word boundaries
-   *   (dots between alphanumerics like "w24.09" stay inside the word)
-   * - keep hyphens, apostrophes and colons inside words (avez-vous, l’aider, 7:4)
-   * - detach single quote marks (‘ ’ ') only at word boundaries (résolution’ -> résolution + ’)
-   */
   function tokenizeForJw(text) {
-    let s = String(text || "")
-      .replace(/[\u00a0\u202f\u200b]/g, " ")
-      .replace(/[“”„]/g, '"');
+    // Preserve JW Library token breaks caused by zero-width spaces (e.g. "pouvez-\u200bvous")
+    let s = healWolText(String(text || "").replace(/\u200b/g, " ")).replace(/[“”„]/g, '"');
     // Quotes only detached when not between two letters/digits
     s = s.replace(/(?<![A-Za-zÀ-ÖØ-öø-ÿ0-9])[‘’']|[‘’'](?![A-Za-zÀ-ÖØ-öø-ÿ0-9])/g, " $& ");
     // Brackets, quotation marks and ellipsis are always separate tokens
     s = s.replace(/([()[\]{}«»"…])/g, " $1 ");
+    // Colon detached only when not between digits (preserves Scripture refs like 7:19)
+    s = s.replace(/(?<![0-9]):|:(?![0-9])/g, " $& ");
     // Punctuation detached only at word boundaries (dots inside words/numbers stay attached)
     s = s.replace(
       /(?<![A-Za-zÀ-ÖØ-öø-ÿ0-9])[,.?!;]|[,.?!;](?![A-Za-zÀ-ÖØ-öø-ÿ0-9])/g,
@@ -1066,164 +1269,351 @@ Consignes :
     return s.split(/\s+/).filter(Boolean);
   }
 
+  function polishTokenRange(tokens, startToken, endToken) {
+    if (!tokens || tokens.length === 0) return null;
+    let s = Math.max(0, Math.min(tokens.length - 1, Math.floor(startToken)));
+    let e = Math.max(0, Math.min(tokens.length - 1, Math.floor(endToken)));
+    if (s > e) return null;
+
+    const leadingPunct = /^[,;:.!?)\]\}»]$/;
+    const trailingPunct = /^[,;:(\[\{«]$/;
+    while (s < e && leadingPunct.test(tokens[s])) s++;
+    while (e > s && trailingPunct.test(tokens[e])) e--;
+
+    // Balance surrounding quotation marks / parentheses when their partner is already inside
+    const countTok = (tok) => {
+      let c = 0;
+      for (let i = s; i <= e; i++) if (tokens[i] === tok) c++;
+      return c;
+    };
+    const pairs = [
+      ["«", "»"],
+      ["(", ")"],
+      ["[", "]"],
+    ];
+    for (const [open, close] of pairs) {
+      if (s > 0 && tokens[s - 1] === open && countTok(close) > countTok(open)) s--;
+      if (e < tokens.length - 1 && tokens[e + 1] === close && countTok(open) > countTok(close)) e++;
+    }
+
+    if (s > e) return null;
+    return { startToken: s, endToken: e };
+  }
+
+  function formatTokensReadable(tokens, startToken, endToken) {
+    const slice = tokens.slice(startToken, endToken + 1);
+    return slice
+      .join(" ")
+      .replace(/\s+([,.;:!?)\]}»])/g, "$1")
+      .replace(/([(\[{«])\s+/g, "$1")
+      .replace(/\s+([’'])/g, "$1")
+      .replace(/([’'])\s+/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function splitQuoteByEllipsis(quote) {
+    const q = String(quote || "");
+    const parts = [];
+    let cur = "";
+    let bracketDepth = 0;
+    for (let i = 0; i < q.length; i++) {
+      const ch = q[i];
+      if (ch === "[") {
+        bracketDepth++;
+        cur += ch;
+      } else if (ch === "]") {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+        cur += ch;
+      } else if (bracketDepth === 0 && ch === "…") {
+        const trimmed = cur.trim();
+        if (trimmed) parts.push(trimmed);
+        cur = "";
+      } else if (bracketDepth === 0 && q.slice(i, i + 3) === "...") {
+        const trimmed = cur.trim();
+        if (trimmed) parts.push(trimmed);
+        cur = "";
+        i += 2;
+      } else {
+        cur += ch;
+      }
+    }
+    const tail = cur.trim();
+    if (tail) parts.push(tail);
+    return parts;
+  }
+
+  function buildContentView(normToks, dropFootnoteLetters) {
+    const hasWordChar = (t) => /[a-z0-9]/.test(t);
+    const idxs = [];
+    const words = [];
+    for (let i = 0; i < normToks.length; i++) {
+      if (!hasWordChar(normToks[i])) continue;
+      const w = normToks[i].replace(/[^a-z0-9]/g, "");
+      if (!w) continue;
+      if (dropFootnoteLetters && /^[a-f]$/.test(w)) {
+        const nextTok = i + 1 < normToks.length ? normToks[i + 1] : "";
+        const prevTok = i > 0 ? normToks[i - 1] : "";
+        const prevIsWord = /[a-z0-9]{2,}/.test(prevTok);
+        const nextIsBoundary = !nextTok || /^[.,;!?)\]}»"]$/.test(nextTok);
+        if (prevIsWord && nextIsBoundary) continue;
+      }
+      idxs.push(i);
+      words.push(w);
+    }
+    return { idxs, words };
+  }
+
+  function findAllWordSlices(pWords, pIdx, qWords) {
+    const matches = [];
+    const len = qWords.length;
+    if (len === 0 || len > pWords.length) return matches;
+    for (let i = 0; i <= pWords.length - len; i++) {
+      let ok = true;
+      for (let j = 0; j < len; j++) {
+        if (pWords[i + j] !== qWords[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        matches.push({ startToken: pIdx[i], endToken: pIdx[i + len - 1] });
+      }
+    }
+    return matches;
+  }
+
+  function findAllMatchesForSegment(normP, paraToks, segment, options) {
+    const qToks = tokenizeForJw(segment);
+    if (qToks.length === 0) return [];
+    const normQ = qToks.map(normalizeTokenForMatch);
+    const results = [];
+    const seen = new Set();
+    const push = (s, e) => {
+      const key = `${s}-${e}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        results.push({ startToken: s, endToken: e });
+      }
+    };
+
+    for (let i = 0; i <= normP.length - normQ.length; i++) {
+      let ok = true;
+      for (let j = 0; j < normQ.length; j++) {
+        if (normP[i + j] !== normQ[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) push(i, i + normQ.length - 1);
+    }
+    if (results.length > 0) return results;
+
+    const qWords = buildContentView(normQ, false).words;
+    if (qWords.length > 0) {
+      for (const dropFn of [false, true]) {
+        const view = buildContentView(normP, dropFn);
+        const hits = findAllWordSlices(view.words, view.idxs, qWords);
+        for (const h of hits) push(h.startToken, h.endToken);
+        if (results.length > 0) return results;
+      }
+    }
+
+    if (!options || !options.strict) {
+      const single = resolveQuoteToTokens(
+        paraToks.join(" "),
+        segment,
+        Object.assign({}, options, { strict: false, allowSentenceFallback: false, _skipEllipsis: true })
+      );
+      if (single) push(single.startToken, single.endToken);
+    }
+    return results;
+  }
+
+  function pickBestAnchorChain(segmentMatchLists, maxSpanTokens) {
+    if (segmentMatchLists.some((list) => list.length === 0)) return null;
+    if (segmentMatchLists.length === 1) return segmentMatchLists[0][0];
+
+    const firsts = segmentMatchLists[0];
+    const lasts = segmentMatchLists[segmentMatchLists.length - 1];
+    const mids = segmentMatchLists.slice(1, -1);
+
+    const hasValidMiddle = (startTok, endTok) => {
+      let cursor = startTok;
+      for (const midList of mids) {
+        const found = midList.find((m) => m.startToken >= cursor && m.endToken <= endTok);
+        if (!found) return false;
+        cursor = found.endToken;
+      }
+      return true;
+    };
+
+    let best = null;
+    let bestSpan = Infinity;
+    for (const f of firsts) {
+      for (const l of lasts) {
+        if (l.endToken < f.startToken || l.startToken < f.startToken) continue;
+        const span = l.endToken - f.startToken + 1;
+        if (maxSpanTokens && span > maxSpanTokens) continue;
+        if (!hasValidMiddle(f.endToken, l.startToken)) continue;
+        if (span < bestSpan) {
+          bestSpan = span;
+          best = { startToken: f.startToken, endToken: l.endToken };
+        }
+      }
+    }
+    return best;
+  }
+
   /**
-   * Convert an exact (or near-exact) quote from a wol.jw.org paragraph into 0-based token
-   * indices matching JW Library's BlockRange (StartToken, EndToken).
-   * options.strict = true -> only literal matches (exact, content words, substring,
-   * literal ellipsis segments); no trimming/fuzzy guessing.
+   * Convert an exact quote or compact "start…end" anchor into 0-based JW Library BlockRange tokens.
    */
   function resolveQuoteToTokens(paragraphText, quote, options) {
-    const strict = !!(options && options.strict);
+    const opts = options || {};
+    const strict = !!opts.strict;
     const paraToks = tokenizeForJw(paragraphText);
-    const quoteToks = tokenizeForJw(quote);
+    const cleanQuote = healWolText(quote);
+    const quoteToks = tokenizeForJw(cleanQuote);
     if (paraToks.length === 0 || quoteToks.length === 0) return null;
 
-    // 0. Ellipsis inside the quote ("…" or "...") : resolve each literal segment; highlight
-    // from the start of the first segment to the end of the last one when they appear in order.
-    if (/…|\.\.\./.test(String(quote || ""))) {
-      const parts = String(quote)
-        .split(/…|\.\.\./)
-        .map((s) => s.trim())
-        .filter(Boolean);
+    const normP = paraToks.map(normalizeTokenForMatch);
+    const finalize = (res, method) => {
+      if (!res) return null;
+      const polished = polishTokenRange(paraToks, res.startToken, res.endToken);
+      if (!polished) return null;
+      return { startToken: polished.startToken, endToken: polished.endToken, method };
+    };
+
+    // 0. Ellipsis anchors ("début…fin" or "début...fin") outside brackets
+    if (!opts._skipEllipsis && /…|\.\.\./.test(cleanQuote)) {
+      const parts = splitQuoteByEllipsis(cleanQuote);
       if (parts.length > 1) {
-        const resolved = parts.map((part) => resolveQuoteToTokens(paragraphText, part, options));
-        if (resolved.every(Boolean)) {
-          let ordered = true;
-          for (let i = 1; i < resolved.length; i++) {
-            if (resolved[i].startToken < resolved[i - 1].endToken) {
-              ordered = false;
-              break;
+        for (const segStrict of strict ? [true] : [true, false]) {
+          const lists = parts.map((part) =>
+            findAllMatchesForSegment(normP, paraToks, part, { strict: segStrict })
+          );
+          const chain = pickBestAnchorChain(lists, 0);
+          if (chain) return finalize(chain, segStrict ? "anchor" : "anchor-fuzzy");
+        }
+        // Fallback: longest single literal segment (if substantial enough)
+        if (!strict) {
+          let best = null;
+          let bestLen = 0;
+          for (const part of parts) {
+            const r = resolveQuoteToTokens(paragraphText, part, {
+              strict: true,
+              _skipEllipsis: true,
+            });
+            if (r) {
+              const len = r.endToken - r.startToken + 1;
+              if (len >= 3 && len > bestLen) {
+                bestLen = len;
+                best = r;
+              }
             }
           }
-          if (ordered) {
-            return {
-              startToken: resolved[0].startToken,
-              endToken: resolved[resolved.length - 1].endToken,
-            };
-          }
+          if (best) return best;
         }
-        let best = null;
-        let bestLen = 0;
-        for (const r of resolved) {
-          if (!r) continue;
-          const len = r.endToken - r.startToken;
-          if (len > bestLen) {
-            bestLen = len;
-            best = r;
-          }
-        }
-        return best;
+        return null;
       }
     }
 
-    const normP = paraToks.map(normalizeTokenForMatch);
     const normQ = quoteToks.map(normalizeTokenForMatch);
 
-    const findSeq = (pArr, qArr) => {
-      const qLen = qArr.length;
-      if (qLen === 0) return null;
-      for (let i = 0; i <= pArr.length - qLen; i++) {
-        let ok = true;
-        for (let j = 0; j < qLen; j++) {
-          if (pArr[i + j] !== qArr[j]) {
-            ok = false;
-            break;
-          }
+    // 1. Exact token sequence (including punctuation)
+    for (let i = 0; i <= normP.length - normQ.length; i++) {
+      let ok = true;
+      for (let j = 0; j < normQ.length; j++) {
+        if (normP[i + j] !== normQ[j]) {
+          ok = false;
+          break;
         }
-        if (ok) return { startToken: i, endToken: i + qLen - 1 };
       }
-      return null;
-    };
-
-    // 1. Exact token sequence (including punctuation tokens written in the quote)
-    const exact = findSeq(normP, normQ);
-    if (exact) return exact;
-
-    // 2. Content-token match (ignore punctuation tokens on both sides)
-    const hasWordChar = (t) => /[a-z0-9]/.test(t);
-    const pIdx = [];
-    const pWords = [];
-    for (let i = 0; i < normP.length; i++) {
-      if (!hasWordChar(normP[i])) continue;
-      const w = normP[i].replace(/[^a-z0-9]/g, "");
-      if (!w) continue;
-      pIdx.push(i);
-      pWords.push(w);
+      if (ok) return finalize({ startToken: i, endToken: i + normQ.length - 1 }, "exact");
     }
-    const qWords = normQ.filter(hasWordChar).map((t) => t.replace(/[^a-z0-9]/g, "")).filter(Boolean);
-    if (pWords.length === 0 || qWords.length === 0) return null;
-    const qLen = qWords.length;
 
-    const matchWordSlice = (slice) => {
-      const len = slice.length;
-      if (len === 0 || len > pWords.length) return null;
-      for (let i = 0; i <= pWords.length - len; i++) {
-        let ok = true;
-        for (let j = 0; j < len; j++) {
-          if (pWords[i + j] !== slice[j]) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok) return { startToken: pIdx[i], endToken: pIdx[i + len - 1] };
-      }
-      return null;
-    };
+    // 2. Content-token match (normal view + footnote-letter-stripped view)
+    const qWords = buildContentView(normQ, false).words;
+    if (qWords.length === 0) return null;
+    const viewNormal = buildContentView(normP, false);
+    const viewNoFn = buildContentView(normP, true);
 
-    const contentMatch = matchWordSlice(qWords);
-    if (contentMatch) return contentMatch;
+    for (const view of [viewNormal, viewNoFn]) {
+      const hits = findAllWordSlices(view.words, view.idxs, qWords);
+      if (hits.length > 0) return finalize(hits[0], "words");
+    }
 
-    // 3. Fallback: quote begins/ends inside a token -> substring of joined content words
+    // 3. Substring on joined content words at word boundaries
     const qJoined = qWords.join(" ");
-    const joined = pWords.join(" ");
-    let pos = -1;
-    let searchFrom = 0;
-    while (searchFrom <= joined.length) {
-      const p = joined.indexOf(qJoined, searchFrom);
-      if (p === -1) break;
-      const endsAtBoundary = p + qJoined.length === joined.length || joined[p + qJoined.length] === " ";
-      const startsAtBoundary = p === 0 || joined[p - 1] === " ";
-      if (endsAtBoundary && startsAtBoundary) {
-        pos = p;
-        break;
+    for (const view of [viewNormal, viewNoFn]) {
+      const pWords = view.words;
+      const pIdx = view.idxs;
+      const joined = pWords.join(" ");
+      let pos = -1;
+      let searchFrom = 0;
+      while (searchFrom <= joined.length) {
+        const p = joined.indexOf(qJoined, searchFrom);
+        if (p === -1) break;
+        const endsAtBoundary =
+          p + qJoined.length === joined.length || joined[p + qJoined.length] === " ";
+        const startsAtBoundary = p === 0 || joined[p - 1] === " ";
+        if (endsAtBoundary && startsAtBoundary) {
+          pos = p;
+          break;
+        }
+        searchFrom = p + 1;
       }
-      searchFrom = p + 1;
-    }
-    if (pos !== -1) {
-      const endPos = pos + qJoined.length - 1;
-      const starts = [];
-      let cursor = 0;
-      for (let i = 0; i < pWords.length; i++) {
-        starts.push(cursor);
-        cursor += pWords[i].length + 1;
+      if (pos !== -1) {
+        const endPos = pos + qJoined.length - 1;
+        let cursor = 0;
+        let sWord = 0;
+        let eWord = pWords.length - 1;
+        for (let i = 0; i < pWords.length; i++) {
+          if (cursor <= pos) sWord = i;
+          if (cursor <= endPos) eWord = i;
+          cursor += pWords[i].length + 1;
+        }
+        return finalize({ startToken: pIdx[sWord], endToken: pIdx[eWord] }, "substring");
       }
-      let sWord = 0;
-      let eWord = pWords.length - 1;
-      for (let i = 0; i < starts.length; i++) {
-        if (starts[i] <= pos) sWord = i;
-        if (starts[i] <= endPos) eWord = i;
-      }
-      return { startToken: pIdx[sWord], endToken: pIdx[eWord] };
     }
     if (strict) return null;
 
-    // 4. Quote with a few extra/missing words at its edges: trim up to 6 words total.
+    const qLen = qWords.length;
+
+    // 4. Mid-quote drift repair: match first 3-4 words and last 3-4 words as ordered anchors
+    if (qLen >= 8) {
+      for (const anchorLen of [4, 3]) {
+        const headSlice = qWords.slice(0, anchorLen);
+        const tailSlice = qWords.slice(qLen - anchorLen);
+        const headHits = findAllWordSlices(viewNoFn.words, viewNoFn.idxs, headSlice);
+        const tailHits = findAllWordSlices(viewNoFn.words, viewNoFn.idxs, tailSlice);
+        if (headHits.length && tailHits.length) {
+          const maxSpan = Math.ceil(normQ.length * 1.7) + 4;
+          const chain = pickBestAnchorChain([headHits, tailHits], maxSpan);
+          if (chain) return finalize(chain, "anchor-repair");
+        }
+      }
+    }
+
+    // 5. Edge trimming (up to 5 words total, min 60% of quote)
     const minSlice = Math.max(2, Math.ceil(qLen * 0.6));
     if (qLen >= minSlice + 1) {
-      for (let trim = 1; trim <= Math.min(6, qLen - minSlice); trim++) {
+      for (let trim = 1; trim <= Math.min(5, qLen - minSlice); trim++) {
         for (let head = 0; head <= trim; head++) {
           const tail = trim - head;
           if (head + tail >= qLen) continue;
           const slice = qWords.slice(head, qLen - tail);
           if (slice.length < minSlice) continue;
-          const r = matchWordSlice(slice);
-          if (r) return r;
+          const hits = findAllWordSlices(viewNoFn.words, viewNoFn.idxs, slice);
+          if (hits.length > 0) return finalize(hits[0], "trimmed");
         }
       }
     }
 
-    // 5. Last resort: fuzzy word-level similarity (LCS) over sliding windows.
+    // 6. Fuzzy word-level LCS over sliding windows (threshold >= 0.72)
     if (qLen >= 4) {
+      const pWords = viewNoFn.words;
+      const pIdx = viewNoFn.idxs;
       const lcsLen = (a, b) => {
         const prev = new Array(b.length + 1).fill(0);
         const cur = new Array(b.length + 1).fill(0);
@@ -1249,237 +1639,886 @@ Consignes :
           }
         }
       }
-      if (best && bestScore >= 0.72) return best;
+      if (best && bestScore >= 0.72) return finalize(best, "lcs");
     }
+
+    // 7. Single-sentence fallback (never highlights the entire paragraph!)
+    if (opts.allowSentenceFallback !== false) {
+      const qSig = new Set(qWords.filter((w) => w.length >= 3));
+      if (qSig.size >= 2) {
+        const sentences = [];
+        let sStart = 0;
+        for (let i = 0; i < paraToks.length; i++) {
+          const isEnd = /^[.!?]$/.test(paraToks[i]);
+          if (isEnd || i === paraToks.length - 1) {
+            const nextIsQuoteClose =
+              isEnd && i + 1 < paraToks.length && /^[»")]$/.test(paraToks[i + 1]);
+            const sEnd = nextIsQuoteClose ? i + 1 : i;
+            if (sEnd >= sStart) {
+              sentences.push({ startToken: sStart, endToken: sEnd });
+            }
+            if (nextIsQuoteClose) i++;
+            sStart = i + 1;
+          }
+        }
+        if (sentences.length >= 2) {
+          let bestSent = null;
+          let bestScore = 0;
+          for (const sent of sentences) {
+            const sentWords = new Set();
+            for (let t = sent.startToken; t <= sent.endToken; t++) {
+              const w = normP[t].replace(/[^a-z0-9]/g, "");
+              if (w.length >= 3) sentWords.add(w);
+            }
+            if (sentWords.size < 2) continue;
+            let common = 0;
+            for (const w of qSig) if (sentWords.has(w)) common++;
+            const score = common / qSig.size;
+            if (score > bestScore) {
+              bestScore = score;
+              bestSent = sent;
+            }
+          }
+          if (bestSent && bestScore >= 0.55) {
+            return finalize(bestSent, "sentence");
+          }
+        }
+      }
+    }
+
     return null;
   }
 
   /**
-   * Build a super-precise AI prompt embedding the REAL scraped paragraphs (data-pid)
-   * and REAL editable text fields (ttXX) from wol.jw.org.
+   * Build an ultra-compact, token-efficient prompt embedding REAL wol.jw.org articles.
    */
   function generateDetailedPromptFromWol(articles, opts = {}) {
-    const month = opts.month || "2026-12";
     const selected = (articles || []).filter((a) => a && a.enabled !== false);
     if (selected.length === 0) {
       return generateMonthPrepPrompt(opts);
     }
 
-    const totalFields = selected.reduce(
-      (sum, a) => sum + ((a.textFields && a.textFields.length) || 0),
-      0
-    );
-    const totalParas = selected.reduce(
-      (sum, a) => sum + ((a.paragraphs && a.paragraphs.length) || 0),
-      0
-    );
+    const highlightStyle = opts.highlightStyle || "natural";
+    const monoColor = parseColorIndex(opts.monoColor || 1);
+    const answerStyle = opts.answerStyle || "natural";
+    const includeNotes = opts.includeNotes !== false;
+
+    let totalFields = 0;
+    let totalBodyParas = 0;
 
     const sections = selected
       .map((art, idx) => {
         const loc = art.location || {};
-        const isPearlsQuestion = (txt) =>
-          /quelles perles spirituelles[^?]*tir[ée]es de la lecture de la bible/i.test(String(txt || "")) ||
-          /what spiritual gems have you found[^?]*bible reading/i.test(String(txt || ""));
-        const fieldsText =
-          art.textFields && art.textFields.length > 0
-            ? art.textFields
-                .map((f) => {
-                  const qTxt = f.questionText || f.label || "";
-                  let line = `  - \`${f.textTag}\` (après pid ${f.questionPid ?? f.pid ?? "?"}) : ${qTxt.slice(
-                    0,
-                    240
-                  )}`;
-                  if (isPearlsQuestion(qTxt)) {
-                    line +=
-                      "\n    >>> EXIGENCE SPÉCIALE POUR CE CHAMP : rédige DEUX perles spirituelles DISTINCTES tirées de la lecture de la Bible de la semaine, chacune développée en TROIS phrases complètes (3 phrases pour la perle 1, puis 3 phrases pour la perle 2), en commençant chaque perle par la référence exacte livre + chapitre + verset(s) (ex. « Ézéchiel 7:19 : … »).";
-                  }
-                  return line;
-                })
-                .join("\n")
-            : "  - (Aucun champ texte détecté)";
+        const ks = String(loc.keySymbol || "w").toLowerCase();
+        const weekShort = String(art.week || "").replace(/^Semaine\s+/i, "Sem. ");
+        const reading = extractBibleReadingFromMwb(art);
+        const titleClean = healWolTextForPrompt(loc.title || art.url || "");
+        const headerParts = [`## A${idx + 1}`, `doc=${loc.documentId}`, ks];
+        if (weekShort) headerParts.push(weekShort);
+        if (titleClean) headerParts.push(titleClean);
+        if (reading) headerParts.push(`Lecture:${reading}`);
 
-        const parasText = (art.paragraphs || [])
-          .map(
-            (p) =>
-              `  [pid=${p.pid}${p.isHeading ? " · titre" : ""}${p.isQuestion ? " · question" : ""}] ${p.text}`
-          )
-          .join("\n");
+        const classified = classifyArticleParagraphs(art);
+        const emittedFieldTags = new Set();
+        const lines = [];
 
+        for (const c of classified) {
+          if (c.role === "meta") continue;
+          if (c.role === "caption") {
+            lines.push(`C${c.pid}: ${c.promptText}`);
+            continue;
+          }
+          if (c.role === "heading") {
+            lines.push(`#${c.pid}: ${c.promptText}`);
+            continue;
+          }
+          if (c.role === "question") {
+            if (c.fields.length > 0) {
+              const tags = c.fields.map((f) => {
+                emittedFieldTags.add(f.textTag);
+                totalFields++;
+                if (isPearlsQuestion(f.questionText || c.promptText)) {
+                  return `${f.textTag}|PERLES:${reading || "lecture de la semaine"}`;
+                }
+                return f.textTag;
+              });
+              lines.push(`Q${c.pid}[${tags.join(",")}]: ${c.promptText}`);
+            } else {
+              lines.push(`Q${c.pid}: ${c.promptText}`);
+            }
+            continue;
+          }
+          totalBodyParas++;
+          lines.push(`P${c.pid}: ${c.promptText}`);
+        }
+
+        // Orphan textFields whose questionPid was not matched to a paragraph
+        for (const f of art.textFields || []) {
+          if (!f || emittedFieldTags.has(f.textTag)) continue;
+          totalFields++;
+          const q = healWolTextForPrompt(f.questionText || f.label || "Réponse").slice(0, 180);
+          const pearlFlag = isPearlsQuestion(q)
+            ? `|PERLES:${reading || "lecture de la semaine"}`
+            : "";
+          lines.push(`F[${f.textTag}${pearlFlag}]: ${q}`);
+        }
+
+        // Images (alt text only, concise)
         const images = (art.images || []).filter((im) => im && im.alt && String(im.alt).trim());
-        const imagesText =
-          images.length > 0
-            ? images
-                .map(
-                  (im) =>
-                    `  - pid=${im.pid ?? "?"} · texte alternatif (alt) exact : « ${im.alt} »${
-                      im.caption ? ` · légende : ${String(im.caption).slice(0, 200)}` : ""
-                    }`
-                )
-                .join("\n")
-            : "  - (Aucune image avec texte alternatif dans cet article)";
+        for (const im of images) {
+          lines.push(`IMG: ${healWolTextForPrompt(im.alt)}`);
+        }
 
-        return `### ARTICLE ${idx + 1} : ${art.category} — ${loc.title || art.url}
-- Semaine : ${art.week || "—"}
-- Location JSON exacte à recopier : ${JSON.stringify(loc)}
-- **Champs texte obligatoires (${(art.textFields || []).length}) :**
-${fieldsText}
-- **Images de l'article (les notes « Image » contenant le texte alt sont ajoutées AUTOMATIQUEMENT par l'application — ne crée AUCUNE note pour les images ; sers-toi de l'alt pour répondre aux questions sur les illustrations) :**
-${imagesText}
-- **Paragraphes complets (utilise les \`pid\` et cite un extrait exact dans \`quote\`) :**
-${parasText}`;
+        return `${headerParts.join(" | ")}\n${lines.join("\n")}`;
       })
       .join("\n\n");
 
-    return `Tu es un assistant d'étude biblique expert pour JW Library.
-Voici **${selected.length} article(s) réels extraits de wol.jw.org** (${totalParas} paragraphes, **${totalFields} champs texte**).
+    const sampleDoc =
+      (selected[0].location && selected[0].location.documentId) || 2026566;
+    const sampleBody =
+      classifyArticleParagraphs(selected[0]).find((c) => c.highlightable) || { pid: 7 };
+    const sampleField =
+      (selected[0].textFields && selected[0].textFields[0] && selected[0].textFields[0].textTag) ||
+      "tt47";
+    const sampleColor = highlightStyle === "mono" ? monoColor : 1;
+    const sampleNotesPart = includeNotes
+      ? `,"n":[[${sampleBody.pid},"Titre court","Idée utile et non redondante."]]`
+      : "";
+    const notesRule = includeNotes
+      ? `- **Notes (\`n\`)** : 1 à 3 notes courtes et vraiment utiles par article (verset parallèle, angle pratique, résumé d'un \`SUJET DE MÉDITATION\`) sous forme \`[pid,"Titre","Contenu"]\`. **Aucune note pour les images** (ajoutées automatiquement).`
+      : `- **Notes (\`n\`)** : ne pas inclure le champ \`"n"\` (économie de tokens).`;
 
-RÈGLES OBLIGATOIRES (TRÈS IMPORTANT) :
-1. **Remplis 100 % des champs texte (\`textTag\`) listés ci-dessous** (${totalFields} champs au total). N'en oublie AUCUN ! Réponses brèves, naturelles, faciles à dire à l'oral.
-   - **Champ « Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ? »** (signalé par « EXIGENCE SPÉCIALE » dans la liste des champs) : la réponse doit contenir **DEUX perles spirituelles DISTINCTES** tirées de la lecture biblique de la semaine, **chacune développée en TROIS phrases complètes** (donc 6 phrases au total, 3 par perle). Chaque perle commence par la référence exacte **livre + chapitre + verset(s)** (exemple : « Ézéchiel 7:19 : … »). Ne donne pas une seule phrase ni une seule perle !
-2. **Surligne TRÈS généreusement les paragraphes de corps de texte, mais JAMAIS les titres ni les questions** :
-   - **INTERDIT de surligner** les lignes marquées \`· titre\` ou \`· question\` (titres de section comme « 1. … », « 2. Perles spirituelles », « SUJET DE MÉDITATION », les questions « Éz 12:24 : … ? », « Quelles perles spirituelles… ? », « Quels autres bienfaits… ? », etc.). L'application ignore de toute façon tout surlignage visant un titre ou une question ;
-   - surligne uniquement les paragraphes de corps de texte (lignes sans \`· titre\` ni \`· question\`) : 1 à 2 phrases clés par paragraphe d'étude (idée principale, réponse directe à la question, verset clé, application pratique), y compris le premier paragraphe qui répond à chaque question.
-   Ne te limite pas à 2 paragraphes surlignés par article !
-3. Pour chaque surlignage, donne le **` + "`paragraph`" + ` (pid exact, uniquement un pid présent dans la liste [pid=…])** ET **` + "`quote`" + ` (extrait MOT POUR MOT, LITTÉRAL, copié du paragraphe : jamais de « … », jamais de reformulation, jamais de numéro de paragraphe)** : l'application calculera automatiquement les positions \`startToken\` / \`endToken\` exactes pour JW Library !
-4. Légende des couleurs \`color\` :
-   - \`Jaune\` (1) : idée principale / réponse directe
-   - \`Vert\` (2) : phrase à commenter / encouragement
-   - \`Bleu\` (3) : référence biblique / perle spirituelle
-   - \`Rose\` (4) : application pratique
-   - \`Orange\` (5) : exemple / illustration
-   - \`Violet\` (6) : point important à retenir
-5. Ajoute des **notes courtes** rattachées au \`blockIdentifier\` (\`pid\`) pour les points forts et les perles spirituelles. **N'ajoute AUCUNE note pour les images** : l'application crée automatiquement une note « Image » avec le texte \`alt\` de chaque image de l'article.
-6. Renvoie **UNIQUEMENT** un objet JSON valide au format \`jw-prep-pack\` ci-dessous :
+    return `Prépare ${selected.length} article(s) JW Library (${totalBodyParas} paragraphes \`P\`, ${totalFields} champs \`[ttXX]\`).
+Légende : \`#pid\`=titre, \`Qpid\`=question, \`Ppid\`=corps surlignable, \`[ttXX]\`=champ à remplir, \`IMG\`=illustration.
+
+RÈGLES :
+- **Surlignages (\`h\`)** : UNIQUEMENT sur des lignes \`Ppid\` (jamais \`#\`, \`Q\`, \`C\`, \`IMG\`).
+  - Couvre **chaque paragraphe d'étude** (en \`w\` : chaque paragraphe numéroté ; en \`wcg\`/\`lff\` : chaque paragraphe porteur d'une leçon ou réponse ; en \`mwb\` : chaque idée clé).
+  - **1 à 2 passages naturels par paragraphe** (6–25 mots chacun : jamais tout le paragraphe, jamais 1–2 mots isolés). Pour les questions \`a)\`/\`b)\` ou paragraphes longs (>90 mots), mets 2 surlignages distincts.
+  - Format économique : \`[pid, couleur, "citation"]\`. Si >8 mots, écris \`"3-4 premiers mots…3-4 derniers mots"\` copiés **mot pour mot** du paragraphe (jamais de reformulation). Sinon copie mot pour mot.
+  - ${buildPaletteInstruction(highlightStyle, monoColor)}
+- **Réponses (\`f\`)** : remplis **100 % des \`[ttXX]\`** (${totalFields} clés exactes).
+  - ${buildAnswerInstruction(answerStyle)}
+  - Pour \`a)\`/\`b)\`, réponds clairement à chaque partie (\`a) …\\nb) …\`). Si la question renvoie à une illustration, appuie-toi sur \`IMG\`.
+  - Si un champ est marqué \`|PERLES:…\`, donne **2 perles distinctes** tirées des chapitres indiqués, **3 phrases complètes chacune**, en commençant chaque perle par \`Livre chap:verset(s) : …\`, séparées par \`\\n\`.
+${notesRule}
+- **Zéro mention d'IA** : aucune étiquette, aucun préfixe (« Prép IA », « IA », « Voici ma réponse ») ni remarque méta.
+- Réponds **UNIQUEMENT** avec ce JSON compact v2 (sans texte autour) :
 
 \`\`\`json
-{
-  "format": "jw-prep-pack",
-  "version": 1,
-  "month": "${month}",
-  "defaultTags": ["Prép IA", "${month}"],
-  "items": [
-    {
-      "week": "...",
-      "category": "...",
-      "location": { "keySymbol": "...", "documentId": 0, "issueTagNumber": 0, "mepsLanguage": 3, "type": 0, "title": "..." },
-      "highlights": [
-        { "paragraph": 5, "quote": "extrait exact mot pour mot", "color": "Jaune", "reason": "Réponse à la question" }
-      ],
-      "inputFields": [
-        { "textTag": "tt20", "value": "Réponse brève et naturelle." }
-      ],
-      "notes": [
-        { "title": "Point clé", "content": "Idée concise pour commenter.", "blockIdentifier": 5, "tags": ["Réponse"] }
-      ]
-    }
-  ]
-}
+{"format":"jw-prep-pack","v":2,"items":[{"d":${sampleDoc},"h":[[${sampleBody.pid},${sampleColor},"début exact…fin exacte"]],"f":{"${sampleField}":"Réponse naturelle."}${sampleNotesPart}}]}
 \`\`\`
 
 ---
-## DONNÉES EXACTES DE WOL.JW.ORG
-
 ${sections}`;
   }
 
-  function parsePrepPack(rawText) {
-    let text = String(rawText || "").trim();
-    if (!text) throw new Error("Collez d'abord un JSON de préparation.");
-    // Strip markdown ```json ... ``` fences if present
-    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenced) text = fenced[1].trim();
+  function extractJsonObjects(rawText) {
+    const results = [];
+    const text = String(rawText || "").trim();
+    if (!text) return results;
 
-    let obj;
+    const fencedRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+    const fencedMatches = [];
+    let fm;
+    while ((fm = fencedRe.exec(text)) !== null) {
+      fencedMatches.push(fm[1].trim());
+    }
+    if (fencedMatches.length > 0) return fencedMatches;
+
+    // Otherwise scan for balanced top-level { ... } objects respecting strings/escapes
+    let depth = 0;
+    let start = -1;
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === "{") {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (ch === "}") {
+        if (depth > 0) {
+          depth--;
+          if (depth === 0 && start !== -1) {
+            results.push(text.slice(start, i + 1));
+            start = -1;
+          }
+        }
+      }
+    }
+
+    if (results.length === 0) results.push(text);
+    return results;
+  }
+
+  function safeJsonParse(chunk) {
+    const cleaned = String(chunk || "")
+      .trim()
+      .replace(/,\s*([}\]])/g, "$1");
     try {
-      obj = JSON.parse(text);
+      return JSON.parse(cleaned);
     } catch (err) {
+      const looksTruncated = cleaned.startsWith("{") && !cleaned.endsWith("}");
+      if (looksTruncated) {
+        throw new Error(
+          `JSON tronqué (la réponse semble coupée avant la fin). Essayez de préparer semaine par semaine pour réduire la taille de réponse.`
+        );
+      }
       throw new Error(`JSON invalide : ${err.message}`);
     }
+  }
 
-    if (!obj || !Array.isArray(obj.items)) {
-      throw new Error(
-        'Format non reconnu : le JSON doit contenir un tableau "items" (format jw-prep-pack).'
-      );
+  function normalizeHighlightEntry(hl) {
+    if (Array.isArray(hl)) {
+      if (hl.length >= 3) {
+        return {
+          paragraph: Number(hl[0]),
+          colorIndex: parseColorIndex(hl[1]),
+          quote: String(hl[2] == null ? "" : hl[2]).trim(),
+        };
+      }
+      if (hl.length === 2) {
+        return {
+          paragraph: Number(hl[0]),
+          colorIndex: 1,
+          quote: String(hl[1] == null ? "" : hl[1]).trim(),
+        };
+      }
+      return null;
+    }
+    if (hl && typeof hl === "object") {
+      return {
+        paragraph: Number(hl.paragraph != null ? hl.paragraph : hl.identifier != null ? hl.identifier : hl.pid),
+        blockType: hl.blockType != null ? Number(hl.blockType) : 1,
+        colorIndex: parseColorIndex(hl.colorIndex != null ? hl.colorIndex : hl.color),
+        quote: hl.quote != null ? String(hl.quote).trim() : "",
+        startToken: hl.startToken != null ? Number(hl.startToken) : null,
+        endToken: hl.endToken != null ? Number(hl.endToken) : null,
+      };
+    }
+    return null;
+  }
+
+  function normalizeInputFieldEntry(rawTag, rawValue) {
+    const textTag = String(rawTag || "").trim();
+    if (!textTag) return { field: null, cleaned: 0 };
+    const san = sanitizeTextNoAi(rawValue, { stripLeadingAnswerPrefix: true });
+    return {
+      field: { textTag, value: san.text },
+      cleaned: san.cleaned,
+    };
+  }
+
+  function normalizeNoteEntry(n) {
+    let rawTitle = "";
+    let rawContent = "";
+    let blockIdentifier = null;
+    let rawTags = [];
+
+    if (Array.isArray(n)) {
+      blockIdentifier = n[0] != null && Number.isFinite(Number(n[0])) ? Number(n[0]) : null;
+      rawTitle = n[1] != null ? String(n[1]) : "";
+      rawContent = n[2] != null ? String(n[2]) : "";
+      rawTags = Array.isArray(n[3]) ? n[3] : [];
+    } else if (n && typeof n === "object") {
+      rawTitle = n.title != null ? String(n.title) : "";
+      rawContent = n.content != null ? String(n.content) : "";
+      if (n.blockIdentifier != null && Number.isFinite(Number(n.blockIdentifier))) {
+        blockIdentifier = Number(n.blockIdentifier);
+      } else if (n.pid != null && Number.isFinite(Number(n.pid))) {
+        blockIdentifier = Number(n.pid);
+      }
+      rawTags = Array.isArray(n.tags) ? n.tags : [];
+    } else {
+      return { note: null, cleaned: 0 };
     }
 
-    const defaultTags = Array.isArray(obj.defaultTags) ? obj.defaultTags : ["Prép IA"];
-    const normalizedItems = obj.items.map((item, idx) => {
-      if (!item || !item.location) {
-        throw new Error(`Élément #${idx + 1} : champ "location" manquant.`);
+    const tSan = sanitizeTextNoAi(rawTitle);
+    const cSan = sanitizeTextNoAi(rawContent);
+    const tagSan = sanitizeTagList(rawTags);
+    const cleaned = tSan.cleaned + cSan.cleaned + tagSan.removedCount;
+    if (!tSan.text && !cSan.text) return { note: null, cleaned };
+
+    return {
+      note: {
+        title: tSan.text,
+        content: cSan.text,
+        blockIdentifier,
+        tags: tagSan.tags,
+      },
+      cleaned,
+    };
+  }
+
+  function mergePrepPacks(basePack, extraPack) {
+    if (!basePack) return extraPack;
+    if (!extraPack) return basePack;
+
+    const mergedItems = basePack.items.map((it) => Object.assign({}, it));
+    const idxByDoc = new Map();
+    mergedItems.forEach((it, idx) => {
+      const docId = it.location && it.location.documentId;
+      if (docId != null) idxByDoc.set(Number(docId), idx);
+    });
+
+    for (const incoming of extraPack.items || []) {
+      const docId = incoming.location && incoming.location.documentId;
+      if (docId != null && idxByDoc.has(Number(docId))) {
+        const target = mergedItems[idxByDoc.get(Number(docId))];
+        const existingHlKeys = new Set(
+          (target.highlights || []).map((h) => `${h.paragraph}|${h.quote || ""}|${h.startToken ?? ""}|${h.endToken ?? ""}`)
+        );
+        const hlList = (target.highlights || []).slice();
+        for (const h of incoming.highlights || []) {
+          const k = `${h.paragraph}|${h.quote || ""}|${h.startToken ?? ""}|${h.endToken ?? ""}`;
+          if (!existingHlKeys.has(k)) {
+            existingHlKeys.add(k);
+            hlList.push(h);
+          }
+        }
+        const fieldMap = new Map((target.inputFields || []).map((f) => [f.textTag, f]));
+        for (const f of incoming.inputFields || []) fieldMap.set(f.textTag, f);
+
+        const noteKeys = new Set(
+          (target.notes || []).map((n) => `${n.blockIdentifier ?? ""}|${n.title}|${n.content}`)
+        );
+        const notesList = (target.notes || []).slice();
+        for (const n of incoming.notes || []) {
+          const k = `${n.blockIdentifier ?? ""}|${n.title}|${n.content}`;
+          if (!noteKeys.has(k)) {
+            noteKeys.add(k);
+            notesList.push(n);
+          }
+        }
+
+        target.highlights = hlList;
+        target.inputFields = Array.from(fieldMap.values());
+        target.notes = notesList;
+        target.enabled = target.enabled !== false || incoming.enabled !== false;
+      } else {
+        const newIdx = mergedItems.length;
+        mergedItems.push(Object.assign({}, incoming, { index: newIdx }));
+        if (docId != null) idxByDoc.set(Number(docId), newIdx);
       }
+    }
+
+    mergedItems.forEach((it, idx) => {
+      it.index = idx;
+    });
+
+    const tagSan = sanitizeTagList([].concat(basePack.defaultTags || [], extraPack.defaultTags || []));
+    return {
+      format: basePack.format || "jw-prep-pack",
+      version: Math.max(basePack.version || 1, extraPack.version || 1),
+      month: basePack.month || extraPack.month || "",
+      defaultTags: tagSan.tags,
+      sanitizedCount: (basePack.sanitizedCount || 0) + (extraPack.sanitizedCount || 0) + tagSan.removedCount,
+      items: mergedItems,
+    };
+  }
+
+  function parsePrepPack(rawText, wolArticles) {
+    const text = String(rawText || "").trim();
+    if (!text) throw new Error("Collez d'abord un JSON de préparation.");
+
+    const wolByDoc = new Map();
+    for (const art of wolArticles || []) {
+      const docId = art && art.location && art.location.documentId;
+      if (docId != null) wolByDoc.set(Number(docId), art);
+    }
+
+    const chunks = extractJsonObjects(text);
+    const parsedObjects = chunks.map((chunk) => safeJsonParse(chunk));
+
+    let combined = null;
+    for (const obj of parsedObjects) {
+      if (!obj || !Array.isArray(obj.items)) {
+        throw new Error(
+          'Format non reconnu : chaque bloc JSON doit contenir un tableau "items" (format jw-prep-pack).'
+        );
+      }
+
+      const tagSan = sanitizeTagList(Array.isArray(obj.defaultTags) ? obj.defaultTags : []);
+      let sanitizedCount = tagSan.removedCount;
+      const normalizedItems = [];
+
+      for (let idx = 0; idx < obj.items.length; idx++) {
+        const item = obj.items[idx];
+        if (!item || typeof item !== "object") {
+          throw new Error(`Élément #${idx + 1} invalide.`);
+        }
+
+        // Resolve location (v1 explicit object OR v2 compact docId hydrated from WOL)
+        const docKeyRaw = item.d != null ? item.d : item.doc != null ? item.doc : item.documentId;
+        const matchedWol =
+          docKeyRaw != null && Number.isFinite(Number(docKeyRaw))
+            ? wolByDoc.get(Number(docKeyRaw))
+            : item.location && item.location.documentId != null
+            ? wolByDoc.get(Number(item.location.documentId))
+            : null;
+
+        let location = null;
+        if (item.location && typeof item.location === "object") {
+          location = Object.assign(
+            {},
+            matchedWol && matchedWol.location ? matchedWol.location : {},
+            item.location
+          );
+        } else if (matchedWol && matchedWol.location) {
+          location = Object.assign({}, matchedWol.location);
+        } else if (docKeyRaw != null) {
+          throw new Error(
+            `Élément #${idx + 1} (doc=${docKeyRaw}) : article introuvable. Chargez d'abord les articles WOL du mois correspondant.`
+          );
+        } else {
+          throw new Error(`Élément #${idx + 1} : champ "location" ou "d" (documentId) manquant.`);
+        }
+
+        const rawHighlights = Array.isArray(item.h)
+          ? item.h
+          : Array.isArray(item.highlights)
+          ? item.highlights
+          : [];
+        const highlights = rawHighlights.map(normalizeHighlightEntry).filter(Boolean);
+
+        const inputFields = [];
+        const seenTags = new Set();
+        const addField = (tag, val) => {
+          const { field, cleaned } = normalizeInputFieldEntry(tag, val);
+          sanitizedCount += cleaned;
+          if (!field || seenTags.has(field.textTag)) return;
+          seenTags.add(field.textTag);
+          inputFields.push(field);
+        };
+        if (item.f && !Array.isArray(item.f) && typeof item.f === "object") {
+          for (const [k, v] of Object.entries(item.f)) addField(k, v);
+        } else if (Array.isArray(item.f)) {
+          for (const f of item.f) {
+            if (Array.isArray(f) && f.length >= 2) addField(f[0], f[1]);
+            else if (f && typeof f === "object") addField(f.textTag || f.tag, f.value);
+          }
+        }
+        if (Array.isArray(item.inputFields)) {
+          for (const f of item.inputFields) {
+            if (f && typeof f === "object") addField(f.textTag || f.tag, f.value);
+          }
+        }
+
+        const rawNotes = Array.isArray(item.n)
+          ? item.n
+          : Array.isArray(item.notes)
+          ? item.notes
+          : [];
+        const notes = [];
+        for (const rn of rawNotes) {
+          const { note, cleaned } = normalizeNoteEntry(rn);
+          sanitizedCount += cleaned;
+          if (note) notes.push(note);
+        }
+
+        normalizedItems.push({
+          index: idx,
+          enabled: item.enabled !== false,
+          week: item.week || (matchedWol && matchedWol.week) || `Article ${idx + 1}`,
+          category: item.category || (matchedWol && matchedWol.category) || "Réunion",
+          location,
+          highlights,
+          inputFields,
+          notes,
+        });
+      }
+
+      const packObj = {
+        format: obj.format || "jw-prep-pack",
+        version: Number(obj.v || obj.version || 1),
+        month: obj.month || "",
+        defaultTags: tagSan.tags,
+        sanitizedCount,
+        items: normalizedItems,
+      };
+      combined = combined ? mergePrepPacks(combined, packObj) : packObj;
+    }
+
+    return combined;
+  }
+
+  /**
+   * Shared WOL indexing & highlight resolution (used by both previewPrepPack and applyPrepPack)
+   */
+  function buildWolIndex(wolArticles) {
+    const byDoc = new Map();
+    for (const art of wolArticles || []) {
+      const docId = art && art.location && art.location.documentId;
+      if (docId == null) continue;
+      const keyDoc = Number(docId);
+      const classified = classifyArticleParagraphs(art);
+      const pMap = new Map();
+      const bodyList = [];
+      const excludedPids = new Set();
+
+      for (const c of classified) {
+        pMap.set(c.pid, c.text);
+        if (c.highlightable) {
+          bodyList.push({ pid: c.pid, text: c.text });
+        } else {
+          excludedPids.add(c.pid);
+        }
+      }
+
+      const imgs = [];
+      for (const im of art.images || []) {
+        if (!im || im.alt == null) continue;
+        const alt = healWolTextForPrompt(im.alt);
+        if (!alt) continue;
+        const pid = im.pid != null && Number.isFinite(Number(im.pid)) ? Number(im.pid) : null;
+        imgs.push({ pid, alt, caption: im.caption ? healWolTextForPrompt(im.caption) : "" });
+      }
+
+      const fieldMap = new Map();
+      for (const f of art.textFields || []) {
+        if (f && f.textTag) fieldMap.set(f.textTag, f);
+      }
+
+      byDoc.set(keyDoc, {
+        article: art,
+        pMap,
+        bodyList,
+        excludedPids,
+        images: imgs,
+        fieldMap,
+      });
+    }
+    return byDoc;
+  }
+
+  function applyOverlapGuard(usedList, startToken, endToken, nToks) {
+    let s = startToken;
+    let e = endToken;
+    for (const u of usedList) {
+      if (e < u.start || s > u.end) continue;
+      const ovStart = Math.max(s, u.start);
+      const ovEnd = Math.min(e, u.end);
+      const ovLen = ovEnd - ovStart + 1;
+      const curLen = e - s + 1;
+      const existingLen = u.end - u.start + 1;
+      if (ovLen / Math.min(curLen, existingLen) >= 0.75) {
+        return { skipped: true };
+      }
+      // Partial overlap: trim the colliding edge
+      if (s < u.start && e >= u.start && e <= u.end) {
+        e = u.start - 1;
+      } else if (e > u.end && s >= u.start && s <= u.end) {
+        s = u.end + 1;
+      } else {
+        return { skipped: true };
+      }
+      if (e - s + 1 < 2) return { skipped: true };
+    }
+    if (s < 0 || e < s || (nToks > 0 && e >= nToks)) return { skipped: true };
+    return { skipped: false, startToken: s, endToken: e };
+  }
+
+  function findParagraphForQuote(docCtx, quote, preferPid) {
+    if (!docCtx || !docCtx.bodyList || !quote) return null;
+    for (const strict of [true, false]) {
+      for (const p of docCtx.bodyList) {
+        if (p.pid === preferPid) continue;
+        const r = resolveQuoteToTokens(p.text, quote, { strict, allowSentenceFallback: false });
+        if (!r) continue;
+        if (!strict && r.endToken - r.startToken < 1) continue;
+        return { pid: p.pid, range: r, text: p.text };
+      }
+    }
+    return null;
+  }
+
+  function resolveSingleHighlight(hl, docCtx, usedRangesByBlock, monoColorOverride) {
+    const colorIndex = monoColorOverride
+      ? parseColorIndex(monoColorOverride)
+      : parseColorIndex(hl.colorIndex != null ? hl.colorIndex : hl.color);
+    const blockType = hl.blockType != null ? Number(hl.blockType) : 1;
+    let identifier = Number(hl.paragraph != null ? hl.paragraph : hl.identifier);
+    if (!Number.isFinite(identifier) || identifier <= 0) {
+      return { status: "invalid", colorIndex, blockType, identifier, quote: String(hl.quote || "") };
+    }
+
+    const quote = hl.quote != null ? String(hl.quote).trim() : "";
+    let pText = docCtx ? docCtx.pMap.get(identifier) : null;
+    let startToken = hl.startToken != null ? Number(hl.startToken) : null;
+    let endToken = hl.endToken != null ? Number(hl.endToken) : null;
+    let hasTokens =
+      Number.isFinite(startToken) &&
+      Number.isFinite(endToken) &&
+      startToken >= 0 &&
+      endToken >= startToken;
+    let repaired = false;
+    let method = hasTokens ? "tokens" : "";
+
+    // Never highlight titles, headings, questions, captions or metadata
+    if (docCtx && docCtx.excludedPids.has(identifier)) {
+      const moved = quote ? findParagraphForQuote(docCtx, quote, identifier) : null;
+      if (moved) {
+        identifier = moved.pid;
+        pText = moved.text;
+        startToken = moved.range.startToken;
+        endToken = moved.range.endToken;
+        hasTokens = true;
+        repaired = true;
+        method = moved.range.method;
+      } else {
+        return {
+          status: "skipped-title",
+          colorIndex,
+          blockType,
+          identifier,
+          quote,
+        };
+      }
+    }
+
+    // Clamp & polish explicit token ranges against real paragraph tokens
+    if (hasTokens && pText) {
+      const toks = tokenizeForJw(pText);
+      if (toks.length > 0) {
+        if (startToken >= toks.length) {
+          hasTokens = false;
+        } else {
+          const polished = polishTokenRange(toks, startToken, endToken);
+          if (polished) {
+            startToken = polished.startToken;
+            endToken = polished.endToken;
+          } else {
+            hasTokens = false;
+          }
+        }
+      }
+    }
+
+    // Resolve quote to exact token range
+    if (!hasTokens && quote) {
+      if (pText) {
+        const resolved = resolveQuoteToTokens(pText, quote);
+        if (resolved) {
+          startToken = resolved.startToken;
+          endToken = resolved.endToken;
+          hasTokens = true;
+          method = resolved.method;
+        }
+      }
+      if (!hasTokens && docCtx) {
+        const found = findParagraphForQuote(docCtx, quote, identifier);
+        if (found) {
+          identifier = found.pid;
+          pText = found.text;
+          startToken = found.range.startToken;
+          endToken = found.range.endToken;
+          hasTokens = true;
+          repaired = true;
+          method = found.range.method;
+        }
+      }
+    }
+
+    // Only fall back to whole paragraph if NO quote was given and paragraph is short (<= 20 words)
+    if (!hasTokens && !quote && pText) {
+      const toks = tokenizeForJw(pText);
+      if (toks.length > 0 && toks.length <= 25) {
+        startToken = 0;
+        endToken = toks.length - 1;
+        hasTokens = true;
+        method = "short-para";
+      }
+    }
+
+    if (!hasTokens) {
       return {
-        index: idx,
+        status: "unresolved",
+        colorIndex,
+        blockType,
+        identifier,
+        quote,
+      };
+    }
+
+    const toks = pText ? tokenizeForJw(pText) : [];
+    const blockKey = `${blockType}:${identifier}`;
+    if (!usedRangesByBlock.has(blockKey)) usedRangesByBlock.set(blockKey, []);
+    const usedList = usedRangesByBlock.get(blockKey);
+
+    const guarded = applyOverlapGuard(usedList, startToken, endToken, toks.length);
+    if (guarded.skipped) {
+      return {
+        status: "overlap-skipped",
+        colorIndex,
+        blockType,
+        identifier,
+        quote,
+      };
+    }
+
+    startToken = guarded.startToken;
+    endToken = guarded.endToken;
+    usedList.push({ start: startToken, end: endToken });
+
+    const matchedText = toks.length
+      ? formatTokensReadable(toks, startToken, endToken)
+      : quote || `tokens ${startToken}–${endToken}`;
+
+    return {
+      status: repaired ? "repaired" : method === "sentence" ? "sentence" : "resolved",
+      colorIndex,
+      blockType,
+      identifier,
+      startToken,
+      endToken,
+      quote,
+      method,
+      matchedText,
+    };
+  }
+
+  function previewPrepPack(pack, options) {
+    const opts = Object.assign(
+      {
+        wolArticles: [],
+        monoColorOverride: null,
+        autoImageNotes: true,
+      },
+      options || {}
+    );
+    const wolIndex = buildWolIndex(opts.wolArticles);
+    const totals = {
+      enabledItems: 0,
+      resolved: 0,
+      repaired: 0,
+      sentenceFallback: 0,
+      skippedTitle: 0,
+      overlapSkipped: 0,
+      unresolved: 0,
+      fieldsTotal: 0,
+      fieldsExpected: 0,
+      fieldsMissing: 0,
+      notesTotal: 0,
+      imageNotesTotal: 0,
+      sanitizedCount: (pack && pack.sanitizedCount) || 0,
+    };
+
+    const items = (pack && pack.items ? pack.items : []).map((item) => {
+      const docId = item.location && item.location.documentId != null ? Number(item.location.documentId) : null;
+      const docCtx = docId != null ? wolIndex.get(docId) : null;
+      const usedRanges = new Map();
+
+      const hlPreviews = (item.highlights || []).map((hl) =>
+        resolveSingleHighlight(hl, docCtx, usedRanges, opts.monoColorOverride)
+      );
+
+      const fieldPreviews = (item.inputFields || []).map((f) => {
+        const meta = docCtx ? docCtx.fieldMap.get(f.textTag) : null;
+        return {
+          textTag: f.textTag,
+          value: f.value,
+          question: meta ? healWolTextForPrompt(meta.questionText || meta.label || "") : "",
+        };
+      });
+
+      const providedTags = new Set(fieldPreviews.map((f) => f.textTag));
+      const missingFields = [];
+      if (docCtx) {
+        for (const [tag, meta] of docCtx.fieldMap.entries()) {
+          if (!providedTags.has(tag)) {
+            missingFields.push({
+              textTag: tag,
+              question: healWolTextForPrompt(meta.questionText || meta.label || ""),
+            });
+          }
+        }
+      }
+
+      const imageNotesCount =
+        opts.autoImageNotes !== false && docCtx
+          ? docCtx.images.filter((im) => im.pid != null && im.alt).length
+          : 0;
+
+      if (item.enabled !== false) {
+        totals.enabledItems++;
+        for (const hp of hlPreviews) {
+          if (hp.status === "resolved") totals.resolved++;
+          else if (hp.status === "repaired") {
+            totals.resolved++;
+            totals.repaired++;
+          } else if (hp.status === "sentence") {
+            totals.resolved++;
+            totals.sentenceFallback++;
+          } else if (hp.status === "skipped-title") totals.skippedTitle++;
+          else if (hp.status === "overlap-skipped") totals.overlapSkipped++;
+          else totals.unresolved++;
+        }
+        totals.fieldsTotal += fieldPreviews.length;
+        totals.fieldsExpected += docCtx ? docCtx.fieldMap.size : fieldPreviews.length;
+        totals.fieldsMissing += missingFields.length;
+        totals.notesTotal += (item.notes || []).length;
+        totals.imageNotesTotal += imageNotesCount;
+      }
+
+      return {
+        index: item.index,
         enabled: item.enabled !== false,
-        week: item.week || `Semaine ${idx + 1}`,
-        category: item.category || "Réunion",
-        location: item.location,
-        highlights: Array.isArray(item.highlights) ? item.highlights : [],
-        inputFields: Array.isArray(item.inputFields) ? item.inputFields : [],
-        notes: Array.isArray(item.notes) ? item.notes : [],
+        week: item.week,
+        category: item.category,
+        title: (item.location && item.location.title) || (item.location && item.location.keySymbol) || "Article",
+        docId,
+        keySymbol: (item.location && item.location.keySymbol) || "",
+        issueTagNumber: (item.location && item.location.issueTagNumber) || 0,
+        highlights: hlPreviews,
+        inputFields: fieldPreviews,
+        missingFields,
+        notes: item.notes || [],
+        imageNotesCount,
       };
     });
 
-    return {
-      format: obj.format || "jw-prep-pack",
-      version: obj.version || 1,
-      month: obj.month || "",
-      defaultTags,
-      items: normalizedItems,
-    };
+    return { totals, items };
   }
 
   async function applyPrepPack(backup, pack, options, SQL, JSZipLib) {
     const opts = Object.assign(
       {
         overwriteInputFields: false,
-        addDefaultTags: true,
+        addDefaultTags: false,
+        autoImageNotes: true,
+        customTags: [],
+        monoColorOverride: null,
         wolArticles: [],
       },
       options || {}
     );
 
-    // Index scraped wol.jw.org paragraphs by documentId -> pid -> text (plus ordered
-    // paragraph lists for cross-paragraph quote repair and images for automatic notes).
-    const wolParaByDoc = new Map();
-    const wolListByDoc = new Map();
-    const wolExcludedByDoc = new Map();
-    const wolImagesByDoc = new Map();
-    for (const art of opts.wolArticles || []) {
-      const docId = art && art.location && art.location.documentId;
-      if (docId == null) continue;
-      const keyDoc = Number(docId);
-      const pMap = new Map();
-      const pList = [];
-      const excluded = new Set();
-      for (const p of art.paragraphs || []) {
-        const pid = Number(p.pid);
-        if (!Number.isFinite(pid)) continue;
-        pMap.set(pid, p.text);
-        pList.push({ pid, text: p.text });
-        if (p.isHeading || p.isQuestion) excluded.add(pid);
-      }
-      wolParaByDoc.set(keyDoc, pMap);
-      wolListByDoc.set(keyDoc, pList);
-      wolExcludedByDoc.set(keyDoc, excluded);
-      const imgs = [];
-      for (const im of art.images || []) {
-        if (!im || im.alt == null) continue;
-        const alt = String(im.alt).trim();
-        if (!alt) continue;
-        const pid = im.pid != null && Number.isFinite(Number(im.pid)) ? Number(im.pid) : null;
-        imgs.push({ pid, alt, caption: im.caption ? String(im.caption).trim() : "" });
-      }
-      if (imgs.length > 0) wolImagesByDoc.set(keyDoc, imgs);
-    }
+    const wolIndex = buildWolIndex(opts.wolArticles);
+    const customTagSan = sanitizeTagList(opts.customTags);
+    const packTagSan = opts.addDefaultTags
+      ? sanitizeTagList(pack.defaultTags)
+      : { tags: [], removedCount: 0 };
+    const finalDefaultTags = sanitizeTagList([].concat(customTagSan.tags, packTagSan.tags));
 
     const summary = {
       locationsCreated: 0,
       highlightsAdded: 0,
       highlightsSkipped: 0,
       quotesResolved: 0,
-      highlightsFallback: 0,
       highlightsRepaired: 0,
+      highlightsSentence: 0,
       highlightsOnTitleOrQuestion: 0,
+      highlightsOverlapSkipped: 0,
       highlightsUnresolved: 0,
       inputFieldsAdded: 0,
       inputFieldsUpdated: 0,
@@ -1488,6 +2527,11 @@ ${sections}`;
       notesSkipped: 0,
       imageNotesAdded: 0,
       tagsLinked: 0,
+      sanitizedCount:
+        (pack.sanitizedCount || 0) +
+        customTagSan.removedCount +
+        packTagSan.removedCount +
+        finalDefaultTags.removedCount,
       unresolved: [],
     };
 
@@ -1495,17 +2539,17 @@ ${sections}`;
       backup,
       (db) => {
         const defaultTagIds = [];
-        if (opts.addDefaultTags && Array.isArray(pack.defaultTags)) {
-          for (const t of pack.defaultTags) {
-            const id = findOrCreateTag(db, t, 1);
-            if (id != null) defaultTagIds.push(id);
-          }
+        for (const t of finalDefaultTags.tags) {
+          const id = findOrCreateTag(db, t, 1);
+          if (id != null) defaultTagIds.push(id);
         }
 
-        // Insert a note on the highlights location with its tags. Returns true when inserted.
-        const addNoteRecord = (locId, n) => {
-          const title = String((n && n.title) || "").trim();
-          const content = String((n && n.content) || "").trim();
+        const addNoteRecord = (locId, n, attachDefaults = true) => {
+          const tSan = sanitizeTextNoAi(n && n.title);
+          const cSan = sanitizeTextNoAi(n && n.content);
+          summary.sanitizedCount += tSan.cleaned + cSan.cleaned;
+          const title = tSan.text;
+          const content = cSan.text;
           if (!title && !content) return false;
           const biRaw =
             n && n.blockIdentifier != null && Number.isFinite(Number(n.blockIdentifier))
@@ -1538,10 +2582,11 @@ ${sections}`;
           const noteId = queryOne(db, "SELECT last_insert_rowid() AS id").id;
           summary.notesAdded++;
 
-          // Attach default tags + note tags
-          const tagIds = new Set(defaultTagIds);
+          const tagIds = new Set(attachDefaults ? defaultTagIds : []);
           if (n && Array.isArray(n.tags)) {
-            for (const tn of n.tags) {
+            const nTagSan = sanitizeTagList(n.tags);
+            summary.sanitizedCount += nTagSan.removedCount;
+            for (const tn of nTagSan.tags) {
               const tid = findOrCreateTag(db, tn, 1);
               if (tid != null) tagIds.add(tid);
             }
@@ -1556,13 +2601,15 @@ ${sections}`;
           if (item.enabled === false) continue;
 
           const baseLoc = Object.assign({}, item.location || {});
-          // Real JW Library layout:
-          // - UserMarks (highlights) + Notes live on a Location WITH language + article title
-          // - InputFields live on a separate Location with MepsLanguage = NULL and empty Title
           const hlLoc = findOrCreateLocation(
             db,
             Object.assign({}, baseLoc, {
-              mepsLanguage: baseLoc.mepsLanguage != null ? baseLoc.mepsLanguage : baseLoc.MepsLanguage != null ? baseLoc.MepsLanguage : 3,
+              mepsLanguage:
+                baseLoc.mepsLanguage != null
+                  ? baseLoc.mepsLanguage
+                  : baseLoc.MepsLanguage != null
+                  ? baseLoc.MepsLanguage
+                  : 3,
               title: baseLoc.title || baseLoc.Title || null,
             })
           );
@@ -1580,160 +2627,80 @@ ${sections}`;
           const locationId = hlLoc.locationId;
           const inputLocationId = ifLoc.locationId;
 
-          // Highlights (UserMark + BlockRange)
-          const docId = item.location && item.location.documentId != null ? Number(item.location.documentId) : null;
-          const pMap = docId != null ? wolParaByDoc.get(docId) : null;
-          const pList = docId != null ? wolListByDoc.get(docId) : null;
-          const excludedPids = docId != null ? wolExcludedByDoc.get(docId) : null;
+          // Seed overlap guard with existing highlights already in userData.db for this location
+          const usedRanges = new Map();
+          const existingRanges = queryAll(
+            db,
+            `SELECT br.BlockType, br.Identifier, br.StartToken, br.EndToken
+             FROM BlockRange br
+             JOIN UserMark um ON br.UserMarkId = um.UserMarkId
+             WHERE um.LocationId = ?
+               AND br.StartToken IS NOT NULL
+               AND br.EndToken IS NOT NULL`,
+            [locationId]
+          );
+          for (const er of existingRanges) {
+            const bk = `${er.BlockType}:${er.Identifier}`;
+            if (!usedRanges.has(bk)) usedRanges.set(bk, []);
+            usedRanges.get(bk).push({ start: Number(er.StartToken), end: Number(er.EndToken) });
+          }
 
-          // Search the whole scraped article when the pid is wrong (e.g. a gen-field pid)
-          // or when the literal quote lives in another paragraph. Titles, headings and
-          // question paragraphs are never valid highlight targets.
-          const findParagraphForQuote = (q, preferPid) => {
-            if (!pList || !q) return null;
-            for (const strict of [true, false]) {
-              for (const p of pList) {
-                if (p.pid === preferPid) continue;
-                if (excludedPids && excludedPids.has(p.pid)) continue;
-                const r = resolveQuoteToTokens(p.text, q, { strict });
-                if (!r) continue;
-                if (!strict && r.endToken - r.startToken < 1) continue;
-                return { pid: p.pid, range: r, text: p.text };
-              }
-            }
-            return null;
-          };
+          const docId =
+            item.location && item.location.documentId != null
+              ? Number(item.location.documentId)
+              : null;
+          const docCtx = docId != null ? wolIndex.get(docId) : null;
 
           for (const hl of item.highlights || []) {
-            const colorIndex = parseColorIndex(hl.colorIndex != null ? hl.colorIndex : hl.color);
-            const blockType = hl.blockType != null ? Number(hl.blockType) : 1;
-            let identifier = Number(hl.paragraph != null ? hl.paragraph : hl.identifier);
-            if (!Number.isFinite(identifier) || identifier <= 0) {
+            const res = resolveSingleHighlight(hl, docCtx, usedRanges, opts.monoColorOverride);
+            if (res.status === "invalid") {
               summary.highlightsSkipped++;
               continue;
             }
-            const quote = hl.quote != null ? String(hl.quote).trim() : "";
-            let pText = pMap ? pMap.get(identifier) : null;
-            let startToken = hl.startToken != null ? Number(hl.startToken) : null;
-            let endToken = hl.endToken != null ? Number(hl.endToken) : null;
-            let hasTokens =
-              Number.isFinite(startToken) &&
-              Number.isFinite(endToken) &&
-              startToken >= 0 &&
-              endToken >= startToken;
-
-            // Never highlight titles, headings or questions. If the quote actually comes from
-            // a body paragraph, retarget the highlight to it; otherwise skip it.
-            if (excludedPids && excludedPids.has(identifier)) {
-              const moved = quote ? findParagraphForQuote(quote, identifier) : null;
-              if (moved) {
-                identifier = moved.pid;
-                pText = moved.text;
-                startToken = moved.range.startToken;
-                endToken = moved.range.endToken;
-                hasTokens = true;
-                summary.quotesResolved++;
-                summary.highlightsRepaired++;
-              } else {
-                summary.highlightsOnTitleOrQuestion++;
-                continue;
-              }
+            if (res.status === "skipped-title") {
+              summary.highlightsOnTitleOrQuestion++;
+              continue;
             }
-
-            // Validate/clamp token positions supplied directly by the AI against the real paragraph
-            if (hasTokens && pText) {
-              const nToks = tokenizeForJw(pText).length;
-              if (nToks > 0) {
-                if (startToken >= nToks) hasTokens = false;
-                else endToken = Math.min(endToken, nToks - 1);
-              }
-            }
-
-            if (!hasTokens && quote) {
-              if (pText) {
-                const resolved = resolveQuoteToTokens(pText, quote);
-                if (resolved) {
-                  startToken = resolved.startToken;
-                  endToken = resolved.endToken;
-                  hasTokens = true;
-                  summary.quotesResolved++;
-                }
-              }
-              if (!hasTokens) {
-                // Quote not in the declared paragraph: try to locate it elsewhere in the article
-                const found = findParagraphForQuote(quote, identifier);
-                if (found) {
-                  identifier = found.pid;
-                  pText = found.text;
-                  startToken = found.range.startToken;
-                  endToken = found.range.endToken;
-                  hasTokens = true;
-                  summary.quotesResolved++;
-                  summary.highlightsRepaired++;
-                }
-              }
-            }
-
-            // Never insert a highlight with missing/empty token range (invisible in JW Library):
-            // fall back to the whole paragraph when we know its text.
-            if (!hasTokens) {
-              if (pText) {
-                const nToks = tokenizeForJw(pText).length;
-                if (nToks > 0) {
-                  startToken = 0;
-                  endToken = nToks - 1;
-                  hasTokens = true;
-                  summary.highlightsFallback++;
-                }
-              }
-              if (!hasTokens) {
-                summary.highlightsUnresolved++;
-                if (summary.unresolved.length < 40) {
-                  summary.unresolved.push({
-                    documentId: docId,
-                    paragraph: identifier,
-                    quote: quote.slice(0, 120),
-                  });
-                }
-                continue;
-              }
-            }
-
-            // Duplicate check on same location + block + token range
-            const dup = queryOne(
-              db,
-              `SELECT 1 AS ok
-               FROM BlockRange br
-               JOIN UserMark um ON br.UserMarkId = um.UserMarkId
-               WHERE um.LocationId = ?
-                 AND br.BlockType = ?
-                 AND br.Identifier = ?
-                 AND COALESCE(br.StartToken, -1) = COALESCE(?, -1)
-                 AND COALESCE(br.EndToken, -1) = COALESCE(?, -1)`,
-              [locationId, blockType, identifier, startToken, endToken]
-            );
-            if (dup) {
+            if (res.status === "overlap-skipped") {
+              summary.highlightsOverlapSkipped++;
               summary.highlightsSkipped++;
               continue;
             }
+            if (res.status === "unresolved") {
+              summary.highlightsUnresolved++;
+              if (summary.unresolved.length < 40) {
+                summary.unresolved.push({
+                  documentId: docId,
+                  paragraph: res.identifier,
+                  quote: String(res.quote || "").slice(0, 120),
+                });
+              }
+              continue;
+            }
+
+            if (res.quote) summary.quotesResolved++;
+            if (res.status === "repaired") summary.highlightsRepaired++;
+            if (res.status === "sentence") summary.highlightsSentence++;
 
             db.run(
               "INSERT INTO UserMark (ColorIndex, LocationId, StyleIndex, UserMarkGuid, Version) VALUES (?, ?, 0, ?, 1)",
-              [colorIndex, locationId, uuidv4()]
+              [res.colorIndex, locationId, uuidv4()]
             );
             const umId = queryOne(db, "SELECT last_insert_rowid() AS id").id;
             db.run(
               "INSERT INTO BlockRange (BlockType, Identifier, StartToken, EndToken, UserMarkId) VALUES (?, ?, ?, ?, ?)",
-              [blockType, identifier, startToken, endToken, umId]
+              [res.blockType, res.identifier, res.startToken, res.endToken, umId]
             );
             summary.highlightsAdded++;
           }
 
-          // InputFields
+          // InputFields (sanitized against any AI prefix/suffix)
           for (const field of item.inputFields || []) {
             const textTag = String(field.textTag || "").trim();
             if (!textTag) continue;
-            const value = String(field.value == null ? "" : field.value);
+            const vSan = sanitizeTextNoAi(field.value, { stripLeadingAnswerPrefix: true });
+            summary.sanitizedCount += vSan.cleaned;
+            const value = vSan.text;
 
             const existing = queryOne(
               db,
@@ -1759,38 +2726,42 @@ ${sections}`;
             }
           }
 
-          // Notes (from the AI pack)
+          // Notes (sanitized, optional custom tags only)
           for (const n of item.notes || []) {
-            addNoteRecord(locationId, n);
+            addNoteRecord(locationId, n, true);
           }
 
-          // Automatic « Image » notes: title « Image », content = exact wol.jw.org alt text,
-          // attached to the caption pid (or next paragraph pid in document order).
-          const docImages = docId != null ? wolImagesByDoc.get(docId) : null;
-          for (const im of docImages || []) {
-            if (im.pid == null || !im.alt) continue;
-            const already = queryOne(
-              db,
-              `SELECT NoteId FROM Note
-               WHERE COALESCE(LocationId,-1) = ?
-                 AND BlockType = 1
-                 AND COALESCE(BlockIdentifier,-1) = ?
-                 AND (Content = ? OR Title = 'Image')`,
-              [locationId, im.pid, im.alt]
-            );
-            if (already) {
-              summary.notesSkipped++;
-              continue;
-            }
-            if (
-              addNoteRecord(locationId, {
-                title: "Image",
-                content: im.alt,
-                blockIdentifier: im.pid,
-                tags: ["Image"],
-              })
-            ) {
-              summary.imageNotesAdded++;
+          // Automatic « Image » notes (no extra tags polluting the Tag table)
+          if (opts.autoImageNotes !== false && docCtx && docCtx.images.length > 0) {
+            for (const im of docCtx.images) {
+              if (im.pid == null || !im.alt) continue;
+              const already = queryOne(
+                db,
+                `SELECT NoteId FROM Note
+                 WHERE COALESCE(LocationId,-1) = ?
+                   AND BlockType = 1
+                   AND COALESCE(BlockIdentifier,-1) = ?
+                   AND (Content = ? OR Title = 'Image')`,
+                [locationId, im.pid, im.alt]
+              );
+              if (already) {
+                summary.notesSkipped++;
+                continue;
+              }
+              if (
+                addNoteRecord(
+                  locationId,
+                  {
+                    title: "Image",
+                    content: im.alt,
+                    blockIdentifier: im.pid,
+                    tags: [],
+                  },
+                  false
+                )
+              ) {
+                summary.imageNotesAdded++;
+              }
             }
           }
         }
@@ -1816,12 +2787,20 @@ ${sections}`;
     findOrCreateTag,
     attachTagToNote,
     getWeeksOfMonth,
+    healWolText,
+    classifyArticleParagraphs,
+    isReferenceOnlyArticle,
+    estimateTokens,
+    sanitizeTextNoAi,
+    sanitizeTagList,
     generateMonthPrepPrompt,
     generateDetailedPromptFromWol,
     tokenizeForJw,
     resolveQuoteToTokens,
     buildSampleMonthPrep,
     parsePrepPack,
+    mergePrepPacks,
+    previewPrepPack,
     applyPrepPack,
     uuidv4,
   };
